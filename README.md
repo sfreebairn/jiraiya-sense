@@ -43,7 +43,7 @@ cd jiraiya-sense
 It checks for Git, Python 3.10+, and Ollama and installs any that are missing
 with `winget`. It then creates `.venv`, installs `requirements.txt`, and
 reports your NVIDIA GPU. If Ollama has no models yet, it pulls the default
-roleplay model (`hf.co/bartowski/MN-12B-Stheno-v3.2-GGUF:Q4_K_M`). Finally it
+roleplay model (`hf.co/bartowski/MN-12B-Mag-Mell-R1-GGUF:Q4_K_M`). Finally it
 runs the environment check and the test suite, and prints the server start
 command and the phone URL.
 

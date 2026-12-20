@@ -280,7 +280,7 @@ class SetupScriptSmokeTests(unittest.TestCase):
         self.assertTrue(ps1.is_file(), "scripts/setup.ps1 is missing")
         text = ps1.read_text(encoding="utf-8-sig")
         self.assertIn("[string]$DefaultModel", text)
-        self.assertIn("hf.co/bartowski/MN-12B-Stheno-v3.2-GGUF:Q4_K_M", text)
+        self.assertIn("hf.co/bartowski/MN-12B-Mag-Mell-R1-GGUF:Q4_K_M", text)
         self.assertIn("[switch]$SkipModelPull", text)
 
     def test_setup_ps1_avoids_powershell_7_only_syntax(self) -> None:

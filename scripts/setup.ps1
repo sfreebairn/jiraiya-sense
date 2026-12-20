@@ -15,7 +15,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$DefaultModel = "hf.co/bartowski/MN-12B-Stheno-v3.2-GGUF:Q4_K_M",
+    [string]$DefaultModel = "hf.co/bartowski/MN-12B-Mag-Mell-R1-GGUF:Q4_K_M",
     [switch]$SkipModelPull
 )
 
