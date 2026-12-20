@@ -28,6 +28,7 @@
     story: null,
     messages: [],
     sending: false,
+    preferredModel: "",
   };
 
   function showError(message) {
@@ -163,8 +164,13 @@
         elements.modelSelect.append(option);
       }
       if (data.models.includes(data.default_model)) {
-        elements.modelSelect.value = data.default_model;
+        state.preferredModel = data.default_model;
+      } else if (data.models.length > 0) {
+        state.preferredModel = data.models[0];
+      } else {
+        state.preferredModel = "";
       }
+      elements.modelSelect.value = state.preferredModel;
     } catch (error) {
       elements.modelSelect.replaceChildren();
       const defaultOption = document.createElement("option");
@@ -191,6 +197,7 @@
         body: JSON.stringify(body),
       });
       elements.newStoryForm.reset();
+      elements.modelSelect.value = state.preferredModel;
       elements.newStoryForm.hidden = true;
       await refreshStories();
       await openStory(data.story.id);
@@ -290,6 +297,9 @@
   elements.newStoryButton.addEventListener("click", () => {
     elements.newStoryForm.hidden = !elements.newStoryForm.hidden;
     if (!elements.newStoryForm.hidden) {
+      if (elements.modelSelect.value === "" && state.preferredModel) {
+        elements.modelSelect.value = state.preferredModel;
+      }
       elements.titleInput.focus();
     }
   });

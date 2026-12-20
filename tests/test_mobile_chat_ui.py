@@ -859,6 +859,31 @@ class StaticUiTests(ChatUiTestCase):
         self.assertIn("/rollback", js)
         self.assertIn("confirm(", js)
 
+    def test_js_falls_back_to_first_installed_model(self) -> None:
+        js = self.client.get("/static/app.js").text
+        self.assertIn("preferredModel", js)
+        load_models = js.split("async function loadModels()", 1)[1]
+        load_models = load_models.split("async function createStory(", 1)[0]
+        # Without a configured default, the first installed model is preferred.
+        self.assertRegex(
+            load_models,
+            r"data\.models\.includes\(data\.default_model\)"
+            r"[\s\S]*?data\.models\.length\s*>\s*0"
+            r"[\s\S]*?state\.preferredModel\s*=\s*data\.models\[0\]",
+        )
+        self.assertRegex(
+            load_models,
+            r"elements\.modelSelect\.value\s*=\s*state\.preferredModel",
+        )
+        # The preferred model is restored after the new-story form resets.
+        create_story = js.split("async function createStory(", 1)[1]
+        create_story = create_story.split("async function deleteStory(", 1)[0]
+        self.assertRegex(
+            create_story,
+            r"elements\.newStoryForm\.reset\(\);"
+            r"[\s\S]*?elements\.modelSelect\.value\s*=\s*state\.preferredModel",
+        )
+
     def test_js_renders_text_safely(self) -> None:
         js = self.client.get("/static/app.js").text
         self.assertIn("textContent", js)
