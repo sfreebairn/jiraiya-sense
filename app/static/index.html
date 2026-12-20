@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#14121a">
+  <title>Jiraiya Sense</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #14121a;
+      --panel: #1e1b28;
+      --border: #2f2a3d;
+      --text: #ece8f5;
+      --muted: #a39bb8;
+      --accent: #c084fc;
+      --ok: #4ade80;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      display: flex;
+      flex-direction: column;
+    }
+    header {
+      padding: max(1rem, env(safe-area-inset-top)) 1rem 1rem;
+      border-bottom: 1px solid var(--border);
+      background: var(--panel);
+    }
+    header h1 { margin: 0; font-size: 1.35rem; color: var(--accent); }
+    header p { margin: 0.25rem 0 0; color: var(--muted); font-size: 0.9rem; }
+    main {
+      flex: 1;
+      width: 100%;
+      max-width: 720px;
+      margin: 0 auto;
+      padding: 1rem;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1rem;
+      margin-bottom: 1rem;
+    }
+    .card h2 { margin: 0 0 0.5rem; font-size: 1.05rem; }
+    .status { display: flex; align-items: center; gap: 0.5rem; }
+    .dot { width: 0.65rem; height: 0.65rem; border-radius: 50%; background: var(--muted); }
+    .dot.ok { background: var(--ok); }
+    .dot.bad { background: #f87171; }
+    .muted { color: var(--muted); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Jiraiya Sense</h1>
+    <p>Local-first narrative roleplay chat and scene illustration</p>
+  </header>
+  <main>
+    <section class="card" aria-live="polite">
+      <h2>Server status</h2>
+      <div class="status">
+        <span class="dot" id="status-dot"></span>
+        <span id="status-text">Checking&hellip;</span>
+      </div>
+    </section>
+    <section class="card">
+      <h2>Chat</h2>
+      <p class="muted">The mobile-first chat UI arrives in Iteration 1.</p>
+    </section>
+  </main>
+  <script>
+    (async function () {
+      const dot = document.getElementById("status-dot");
+      const text = document.getElementById("status-text");
+      try {
+        const res = await fetch("/api/health");
+        const data = await res.json();
+        if (res.ok && data.status === "ok") {
+          dot.className = "dot ok";
+          text.textContent = data.app + " v" + data.version + " is running";
+        } else {
+          throw new Error("unexpected response");
+        }
+      } catch (err) {
+        dot.className = "dot bad";
+        text.textContent = "Server unreachable";
+      }
+    })();
+  </script>
+</body>
+</html>
