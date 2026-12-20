@@ -250,30 +250,178 @@
       return;
     }
 
-    const content = elements.messageInput.value;
+    const draft = elements.messageInput.value;
+    const content = draft;
     state.sending = true;
     setComposerEnabled(true);
-    const loading = document.createElement("div");
-    loading.className = "message loading";
-    loading.textContent = "Writing...";
-    elements.transcript.append(loading);
+
+    const userBubble = document.createElement("article");
+    userBubble.className = "message user";
+    const userHeader = document.createElement("div");
+    userHeader.className = "message-header";
+    const userRole = document.createElement("span");
+    userRole.textContent = "You";
+    userHeader.append(userRole);
+    const userContent = document.createElement("p");
+    userContent.className = "message-content";
+    userContent.textContent = content;
+    userBubble.append(userHeader, userContent);
+
+    const assistantBubble = document.createElement("article");
+    assistantBubble.className = "message assistant";
+    const assistantHeader = document.createElement("div");
+    assistantHeader.className = "message-header";
+    const assistantRole = document.createElement("span");
+    assistantRole.textContent = "Assistant";
+    assistantHeader.append(assistantRole);
+    const assistantContent = document.createElement("p");
+    assistantContent.className = "message-content";
+    assistantContent.textContent = "Writing...";
+    assistantBubble.append(assistantHeader, assistantContent);
+
+    elements.transcript.append(userBubble, assistantBubble);
     elements.transcript.scrollTop = elements.transcript.scrollHeight;
+    elements.messageInput.value = "";
+    clearError();
 
     try {
-      const data = await request(`/api/stories/${state.story.id}/messages`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content }),
-      });
-      elements.messageInput.value = "";
-      state.story = data.story;
-      state.messages.push(data.user_message, data.assistant_message);
-      renderMessages();
-      await refreshStories();
+      let response;
+      try {
+        response = await fetch(`/api/stories/${state.story.id}/messages/stream`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ content }),
+        });
+      } catch (error) {
+        showError("Unable to reach the server. Check your connection and try again.");
+        elements.messageInput.value = draft;
+        userBubble.remove();
+        assistantBubble.remove();
+        return;
+      }
+
+      if (!response.ok) {
+        let data = {};
+        try {
+          data = await response.json();
+        } catch (error) {
+          data = {};
+        }
+        const detail =
+          typeof data.detail === "string" ? data.detail : "Request failed.";
+        showError(detail);
+        elements.messageInput.value = draft;
+        userBubble.remove();
+        assistantBubble.remove();
+        return;
+      }
+
+      clearError();
+      if (!response.body || typeof response.body.getReader !== "function") {
+        throw new Error("This browser cannot read streaming responses.");
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let firstDelta = true;
+      let terminal = false;
+
+      function handleEvent(block) {
+        const normalized = block.replace(/\r\n/g, "\n");
+        let eventName = "";
+        const dataLines = [];
+        for (const line of normalized.split("\n")) {
+          if (line.startsWith("event:")) {
+            eventName = line.slice("event:".length).trim();
+          } else if (line.startsWith("data:")) {
+            dataLines.push(line.slice("data:".length).replace(/^ /, ""));
+          }
+        }
+        if (!eventName || dataLines.length === 0) {
+          return;
+        }
+
+        let data;
+        try {
+          data = JSON.parse(dataLines.join("\n"));
+        } catch (error) {
+          showError("Received an invalid reply from the server.");
+          terminal = true;
+          return;
+        }
+
+        if (eventName === "delta") {
+          if (typeof data.content === "string" && data.content) {
+            if (firstDelta) {
+              assistantContent.textContent = data.content;
+              firstDelta = false;
+            } else {
+              assistantContent.textContent += data.content;
+            }
+            elements.transcript.scrollTop = elements.transcript.scrollHeight;
+          }
+        } else if (eventName === "done") {
+          terminal = true;
+          state.story = data.story;
+          state.messages.push(data.user_message, data.assistant_message);
+          userBubble.remove();
+          assistantBubble.remove();
+          elements.messageInput.value = "";
+          renderMessages();
+          refreshStories();
+        } else if (eventName === "error") {
+          terminal = true;
+          const detail =
+            typeof data.detail === "string"
+              ? data.detail
+              : "The reply could not be completed.";
+          showError(detail);
+          elements.messageInput.value = draft;
+          userBubble.remove();
+          assistantBubble.remove();
+        }
+      }
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) {
+          break;
+        }
+        buffer += decoder.decode(value, { stream: true });
+        buffer = buffer.replace(/\r\n/g, "\n");
+
+        let separatorIndex = buffer.indexOf("\n\n");
+        while (separatorIndex !== -1) {
+          const block = buffer.slice(0, separatorIndex);
+          buffer = buffer.slice(separatorIndex + 2);
+          handleEvent(block);
+          separatorIndex = buffer.indexOf("\n\n");
+        }
+      }
+
+      buffer += decoder.decode();
+      buffer = buffer.replace(/\r\n/g, "\n");
+      if (buffer.trim()) {
+        handleEvent(buffer);
+      }
+
+      if (!terminal) {
+        showError("The reply ended without a complete response.");
+        elements.messageInput.value = draft;
+        userBubble.remove();
+        assistantBubble.remove();
+      }
     } catch (error) {
-      return;
+      showError(
+        typeof error.message === "string" && error.message
+          ? error.message
+          : "Unable to stream a reply. Please try again.",
+      );
+      elements.messageInput.value = draft;
+      userBubble.remove();
+      assistantBubble.remove();
     } finally {
-      loading.remove();
       state.sending = false;
       setComposerEnabled(Boolean(state.story));
     }
