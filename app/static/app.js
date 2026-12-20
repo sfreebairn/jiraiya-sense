@@ -21,6 +21,7 @@
     editStoryMemory: document.getElementById("edit-story-memory"),
     editVisualStyle: document.getElementById("edit-visual-style"),
     storyMemoryStatus: document.getElementById("story-memory-status"),
+    autoMemoryButton: document.getElementById("auto-memory-button"),
     characterList: document.getElementById("character-list"),
     characterForm: document.getElementById("character-form"),
     characterNameInput: document.getElementById("character-name-input"),
@@ -368,6 +369,36 @@
     }
   }
 
+  async function autoUpdateMemory() {
+    if (!state.story) {
+      return;
+    }
+
+    elements.autoMemoryButton.disabled = true;
+    elements.autoMemoryButton.textContent = "Updating...";
+    try {
+      const data = await request(
+        `/api/stories/${state.story.id}/auto-memory`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        },
+      );
+      state.story = data.story;
+      state.characters = data.characters;
+      elements.editStoryMemory.value = data.story.story_memory || "";
+      renderCharacters();
+      await refreshStories();
+      elements.storyMemoryStatus.textContent = "Updated from story";
+    } catch (error) {
+      return;
+    } finally {
+      elements.autoMemoryButton.disabled = false;
+      elements.autoMemoryButton.textContent = "Auto-update from story";
+    }
+  }
+
   async function saveStoryMemory(event) {
     event.preventDefault();
     if (!state.story) {
@@ -662,6 +693,7 @@
   });
   elements.newStoryForm.addEventListener("submit", createStory);
   elements.storyMemoryForm.addEventListener("submit", saveStoryMemory);
+  elements.autoMemoryButton.addEventListener("click", autoUpdateMemory);
   elements.characterForm.addEventListener("submit", saveCharacter);
   elements.cancelCharacterButton.addEventListener("click", resetCharacterForm);
   elements.deleteStoryButton.addEventListener("click", deleteStory);
