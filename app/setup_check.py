@@ -1,6 +1,7 @@
 """Environment verification for Jiraiya Sense (``python -m app.setup_check``).
 
-Checks Python, Git, the NVIDIA GPU, the Ollama CLI, and the local Ollama
+Checks Python, Git, the NVIDIA GPU, Pascal GPU driver/fusion
+support, the Ollama CLI, and the local Ollama
 server. Every external dependency (command runner, Python version, Ollama API
 fetcher) can be injected, so the checks are easy to test offline on any OS.
 """
@@ -8,10 +9,12 @@ fetcher) can be injected, so the checks are easy to test offline on any OS.
 from __future__ import annotations
 
 import argparse
+import os
+import re
 import subprocess
 import sys
 from dataclasses import dataclass
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from app.config import load_settings
 
@@ -123,6 +126,104 @@ def check_gpu(run_cmd: RunCmd = run_command) -> CheckResult:
     return CheckResult("NVIDIA GPU", OK, "; ".join(gpus))
 
 
+# Pascal (GTX 10-series) GPUs need NVIDIA driver 570+ for current Ollama builds,
+# and Ollama 0.40.23+ crashes on them with
+# "CUDA error: too many resources requested for launch" unless CUDA kernel
+# fusion is disabled with GGML_CUDA_DISABLE_FUSION=1.
+MIN_PASCAL_DRIVER = 570
+DISABLE_FUSION_ENV = "GGML_CUDA_DISABLE_FUSION"
+PASCAL_GPU_PATTERN = re.compile(
+    r"GTX\s*10\d\d|TITAN\s+X\b|TITAN\s+Xp\b|TESLA\s+P\d|QUADRO\s+P\d",
+    re.IGNORECASE,
+)
+DRIVER_VERSION_PATTERN = re.compile(r"^\d+(\.\d+)*$")
+
+
+def is_pascal_gpu(name: str) -> bool:
+    """True if the GPU name looks like an NVIDIA Pascal / GTX 10-series card."""
+    return PASCAL_GPU_PATTERN.search(name) is not None
+
+
+def _driver_major(version: str) -> int | None:
+    if not DRIVER_VERSION_PATTERN.match(version):
+        return None
+    return int(version.split(".", 1)[0])
+
+
+def check_pascal_compat(
+    run_cmd: RunCmd = run_command,
+    environ: Mapping[str, str] | None = None,
+) -> CheckResult:
+    """Check NVIDIA driver and CUDA fusion settings for Pascal / GTX 10-series GPUs.
+
+    ok (skipped) if nvidia-smi is unavailable or reports no NVIDIA GPU, and ok
+    for non-Pascal NVIDIA GPUs. For Pascal GPUs, warn if the driver is older
+    than 570 or if GGML_CUDA_DISABLE_FUSION is not "1".
+    """
+    name = "Pascal GPU support"
+    if environ is None:
+        environ = os.environ
+    result = run_cmd(
+        ["nvidia-smi", "--query-gpu=name,driver_version", "--format=csv,noheader"]
+    )
+    lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    if result.returncode != 0 or not lines:
+        return CheckResult(
+            name,
+            OK,
+            "skipped: nvidia-smi not available or no NVIDIA GPU detected",
+        )
+    pascal_gpus: list[tuple[str, str]] = []
+    other_gpus: list[str] = []
+    for line in lines:
+        gpu_name, _, driver = line.partition(",")
+        gpu_name = gpu_name.strip()
+        driver = driver.strip()
+        if is_pascal_gpu(gpu_name):
+            pascal_gpus.append((gpu_name, driver))
+        else:
+            other_gpus.append(gpu_name)
+    if not pascal_gpus:
+        return CheckResult(
+            name, OK, f"not a Pascal / GTX 10-series GPU ({'; '.join(other_gpus)})"
+        )
+    if all(_driver_major(driver) is None for _, driver in pascal_gpus):
+        # The driver version could not be read, so this is not a usable
+        # name,driver_version listing; skip rather than guess.
+        names = "; ".join(gpu_name for gpu_name, _ in pascal_gpus)
+        return CheckResult(
+            name, OK, f"skipped: could not read the NVIDIA driver version for {names}"
+        )
+
+    problems: list[str] = []
+    notes: list[str] = []
+    for gpu_name, driver in pascal_gpus:
+        major = _driver_major(driver)
+        if major is None:
+            notes.append(f"{gpu_name}: driver version unknown")
+        elif major < MIN_PASCAL_DRIVER:
+            problems.append(
+                f"{gpu_name}: NVIDIA driver {driver} is older than {MIN_PASCAL_DRIVER}; "
+                f"Ollama requires NVIDIA driver {MIN_PASCAL_DRIVER}+ for "
+                "GTX 10-series / Pascal GPUs"
+            )
+        else:
+            notes.append(f"{gpu_name}: driver {driver} (>= {MIN_PASCAL_DRIVER})")
+    fusion = environ.get(DISABLE_FUSION_ENV)
+    if fusion != "1":
+        shown = "unset" if fusion is None else f'"{fusion}"'
+        problems.append(
+            f"{DISABLE_FUSION_ENV} is {shown}; set {DISABLE_FUSION_ENV}=1 to avoid the "
+            'Ollama 0.40.23+ crash "CUDA error: too many resources requested for launch" '
+            "on Pascal GPUs, then restart Ollama"
+        )
+    else:
+        notes.append(f"{DISABLE_FUSION_ENV}=1")
+    if problems:
+        return CheckResult(name, WARN, "; ".join(problems + notes))
+    return CheckResult(name, OK, "; ".join(notes))
+
+
 def check_ollama_cli(run_cmd: RunCmd = run_command) -> CheckResult:
     """ok if ``ollama --version`` succeeds, otherwise fail."""
     result = run_cmd(["ollama", "--version"])
@@ -163,6 +264,18 @@ def check_ollama_server(
     )
 
 
+def _merge_pascal_result(gpu: CheckResult, pascal: CheckResult) -> CheckResult:
+    """Fold the Pascal driver/fusion result into the NVIDIA GPU check.
+
+    Keeps the report layout stable: the Pascal detail is appended only when it
+    finds a problem, and the GPU check is downgraded to warn in that case.
+    """
+    if pascal.status == OK:
+        return gpu
+    status = FAIL if FAIL in (gpu.status, pascal.status) else WARN
+    return CheckResult(gpu.name, status, f"{gpu.detail}; {pascal.detail}")
+
+
 def run_checks(
     run_cmd: RunCmd = run_command,
     version_info: Any = None,
@@ -175,7 +288,7 @@ def run_checks(
     return [
         check_python(version_info),
         check_git(run_cmd),
-        check_gpu(run_cmd),
+        _merge_pascal_result(check_gpu(run_cmd), check_pascal_compat(run_cmd)),
         check_ollama_cli(run_cmd),
         check_ollama_server(base_url, fetch_tags),
     ]

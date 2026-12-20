@@ -303,6 +303,45 @@ if ($null -ne $nvidiaSmi) {
     Write-Warn "nvidia-smi not found. No NVIDIA GPU detected, or the NVIDIA driver is not installed."
 }
 
+# Pascal / GTX 10-series GPUs: Ollama 0.40.23+ crashes with
+# "CUDA error: too many resources requested for launch" unless CUDA kernel
+# fusion is disabled, and current Ollama builds need NVIDIA driver 570+.
+if ($null -ne $nvidiaSmi) {
+    $pascalPattern = "GTX\s*10\d\d|TITAN\s+Xp?\b|Tesla\s+P\d|Quadro\s+P\d"
+    $driverInfo = & $nvidiaSmi --query-gpu=name,driver_version --format=csv,noheader 2>$null
+    $pascalFound = $false
+    if ($LASTEXITCODE -eq 0 -and $driverInfo) {
+        foreach ($line in @($driverInfo)) {
+            $text = ([string]$line).Trim()
+            if (-not $text) { continue }
+            $parts = $text -split ","
+            $gpuName = $parts[0].Trim()
+            $driverVersion = ""
+            if ($parts.Count -gt 1) {
+                $driverVersion = $parts[1].Trim()
+            }
+            if ($gpuName -notmatch $pascalPattern) { continue }
+            $pascalFound = $true
+            if ($driverVersion -match "^(\d+)") {
+                $driverMajor = [int]$Matches[1]
+                if ($driverMajor -lt 570) {
+                    Write-Warn "$gpuName uses NVIDIA driver $driverVersion. Ollama requires NVIDIA driver 570+ for GTX 10-series / Pascal GPUs; please update the NVIDIA driver."
+                } else {
+                    Write-Ok "$gpuName NVIDIA driver $driverVersion (570+ required for Pascal)."
+                }
+            } else {
+                Write-Warn "$gpuName : could not read the NVIDIA driver version (570+ required for Pascal)."
+            }
+        }
+    }
+    if ($pascalFound) {
+        [Environment]::SetEnvironmentVariable("GGML_CUDA_DISABLE_FUSION", "1", "User")
+        $env:GGML_CUDA_DISABLE_FUSION = "1"
+        Write-Ok "Pascal / GTX 10-series GPU detected: set GGML_CUDA_DISABLE_FUSION=1 (User) to avoid the Ollama CUDA fusion crash."
+        Write-Host "    If Ollama is already running, quit it from the system tray and start it again so it picks up this setting." -ForegroundColor DarkGray
+    }
+}
+
 # ---------------------------------------------------------------------------
 Write-Step "Step 5/7: Ollama and default model"
 if (Test-CommandExists "ollama") {

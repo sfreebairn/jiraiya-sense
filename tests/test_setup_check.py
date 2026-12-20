@@ -20,6 +20,8 @@ from app.setup_check import (
     check_git,
     check_gpu,
     check_ollama_cli,
+    check_pascal_compat,
+    is_pascal_gpu,
     check_ollama_server,
     check_python,
     format_report,
@@ -263,6 +265,125 @@ class MainTests(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 main(["--ollama-url", "http://localhost:9999"])
         rc.assert_called_once_with(base_url="http://localhost:9999")
+
+
+class CheckPascalCompatTests(unittest.TestCase):
+    """Pascal / GTX 10-series driver and GGML_CUDA_DISABLE_FUSION checks."""
+
+    QUERY = ["nvidia-smi", "--query-gpu=name,driver_version", "--format=csv,noheader"]
+
+    def run_check(self, output: str, environ: dict[str, str], returncode: int = 0):
+        runner = FakeRunner({"nvidia-smi": CommandResult(returncode, output)})
+        return check_pascal_compat(runner, environ), runner
+
+    def test_warns_for_pascal_with_driver_older_than_570(self) -> None:
+        result, runner = self.run_check(
+            "NVIDIA GeForce GTX 1080 Ti, 560.94\n",
+            {"GGML_CUDA_DISABLE_FUSION": "1"},
+        )
+        self.assertEqual(result.status, "warn")
+        self.assertIn("560.94", result.detail)
+        self.assertIn("570", result.detail)
+        self.assertIn("GTX 10-series / Pascal", result.detail)
+        self.assertEqual(runner.calls, [self.QUERY])
+
+    def test_ok_for_pascal_with_driver_570_plus_and_fusion_disabled(self) -> None:
+        for driver in ("570.00", "582.78"):
+            with self.subTest(driver=driver):
+                result, _ = self.run_check(
+                    f"NVIDIA GeForce GTX 1080 Ti, {driver}\n",
+                    {"GGML_CUDA_DISABLE_FUSION": "1"},
+                )
+                self.assertEqual(result.status, "ok")
+                self.assertIn("GTX 1080 Ti", result.detail)
+
+    def test_warns_for_pascal_when_disable_fusion_missing(self) -> None:
+        for environ in ({}, {"GGML_CUDA_DISABLE_FUSION": "0"}):
+            with self.subTest(environ=environ):
+                result, _ = self.run_check(
+                    "NVIDIA GeForce GTX 1080 Ti, 582.78\n", environ
+                )
+                self.assertEqual(result.status, "warn")
+                self.assertIn("GGML_CUDA_DISABLE_FUSION=1", result.detail)
+
+    def test_warns_for_pascal_with_old_driver_and_missing_fusion(self) -> None:
+        result, _ = self.run_check("NVIDIA GeForce GTX 1070, 560.94\n", {})
+        self.assertEqual(result.status, "warn")
+        self.assertIn("570", result.detail)
+        self.assertIn("GGML_CUDA_DISABLE_FUSION=1", result.detail)
+
+    def test_recognizes_other_pascal_gpu_names(self) -> None:
+        for name in (
+            "NVIDIA GeForce GTX 1050",
+            "NVIDIA TITAN X",
+            "NVIDIA TITAN Xp",
+            "Tesla P100-PCIE-16GB",
+            "Quadro P2000",
+        ):
+            with self.subTest(name=name):
+                self.assertTrue(is_pascal_gpu(name))
+
+    def test_non_pascal_gpu_with_old_driver_is_not_flagged(self) -> None:
+        for name in ("NVIDIA GeForce RTX 4090", "NVIDIA GeForce GTX 1650", "NVIDIA TITAN RTX"):
+            with self.subTest(name=name):
+                self.assertFalse(is_pascal_gpu(name))
+                result, _ = self.run_check(f"{name}, 560.94\n", {})
+                self.assertEqual(result.status, "ok")
+                self.assertNotIn("GGML_CUDA_DISABLE_FUSION", result.detail)
+
+    def test_skips_when_nvidia_smi_missing(self) -> None:
+        result = check_pascal_compat(FakeRunner({}), {})
+        self.assertEqual(result.status, "ok")
+        self.assertIn("skipped", result.detail)
+
+    def test_skips_when_nvidia_smi_fails_or_reports_nothing(self) -> None:
+        result, _ = self.run_check("", {}, returncode=9)
+        self.assertEqual(result.status, "ok")
+        result, _ = self.run_check("\n", {})
+        self.assertEqual(result.status, "ok")
+
+    def test_defaults_to_process_environment(self) -> None:
+        runner = FakeRunner(
+            {"nvidia-smi": CommandResult(0, "NVIDIA GeForce GTX 1080 Ti, 582.78\n")}
+        )
+        with mock.patch.dict("os.environ", {"GGML_CUDA_DISABLE_FUSION": "1"}):
+            self.assertEqual(check_pascal_compat(runner).status, "ok")
+        with mock.patch.dict("os.environ", {}):
+            import os
+
+            os.environ.pop("GGML_CUDA_DISABLE_FUSION", None)
+            self.assertEqual(check_pascal_compat(runner).status, "warn")
+
+    def test_run_checks_reports_pascal_problem_in_gpu_check(self) -> None:
+        runner = FakeRunner(
+            {
+                "git": CommandResult(0, "git version 2.47.1\n"),
+                "nvidia-smi": CommandResult(0, "NVIDIA GeForce GTX 1080 Ti, 560.94\n"),
+                "ollama": CommandResult(0, "ollama version is 0.40.25\n"),
+            }
+        )
+        with mock.patch.dict("os.environ", {"GGML_CUDA_DISABLE_FUSION": "1"}):
+            results = run_checks(
+                run_cmd=runner,
+                version_info=(3, 12, 0),
+                fetch_tags=tags_with("model:latest"),
+                base_url="http://127.0.0.1:11434",
+            )
+        gpu = {r.name: r for r in results}["NVIDIA GPU"]
+        self.assertEqual(gpu.status, "warn")
+        self.assertIn("570", gpu.detail)
+
+
+class SetupScriptPascalTests(unittest.TestCase):
+    def test_setup_ps1_sets_disable_fusion_for_pascal_gpus(self) -> None:
+        text = (REPO_ROOT / "scripts" / "setup.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn("--query-gpu=name,driver_version", text)
+        self.assertIn(
+            '[Environment]::SetEnvironmentVariable("GGML_CUDA_DISABLE_FUSION", "1", "User")',
+            text,
+        )
+        self.assertIn('$env:GGML_CUDA_DISABLE_FUSION = "1"', text)
+        self.assertIn("570", text)
 
 
 class SetupScriptSmokeTests(unittest.TestCase):
