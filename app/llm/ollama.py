@@ -13,6 +13,24 @@ class OllamaConnectionError(OllamaError):
     """Ollama could not be reached (connection refused, timeout, DNS, ...)."""
 
 
+def _status_error_message(response: httpx.Response) -> str:
+    """Build the error message for a non-2xx Ollama response.
+
+    Includes Ollama's JSON "error" text when present, e.g.
+    "Ollama returned HTTP 500: CUDA error: ...".
+    """
+    message = f"Ollama returned HTTP {response.status_code}"
+    try:
+        data = response.json()
+    except (ValueError, TypeError):
+        return message
+    if isinstance(data, dict):
+        detail = data.get("error")
+        if isinstance(detail, str) and detail.strip():
+            return f"{message}: {detail.strip()}"
+    return message
+
+
 class OllamaClient:
     def __init__(
         self,
@@ -35,7 +53,7 @@ class OllamaClient:
             raise OllamaConnectionError(str(exc) or "Could not connect to Ollama") from exc
 
         if not 200 <= response.status_code < 300:
-            raise OllamaError(f"Ollama returned HTTP {response.status_code}")
+            raise OllamaError(_status_error_message(response))
 
         try:
             data = response.json()
@@ -82,7 +100,7 @@ class OllamaClient:
             raise OllamaConnectionError(str(exc) or "Could not connect to Ollama") from exc
 
         if not 200 <= response.status_code < 300:
-            raise OllamaError(f"Ollama returned HTTP {response.status_code}")
+            raise OllamaError(_status_error_message(response))
 
         try:
             data = response.json()
@@ -109,5 +127,5 @@ class OllamaClient:
             raise OllamaConnectionError(str(exc) or "Could not connect to Ollama") from exc
 
         if not 200 <= response.status_code < 300:
-            raise OllamaError(f"Ollama returned HTTP {response.status_code}")
+            raise OllamaError(_status_error_message(response))
         return None

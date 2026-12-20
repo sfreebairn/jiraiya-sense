@@ -421,5 +421,88 @@ class DefaultClientWiringTests(unittest.TestCase):
         self.assertIsInstance(app.state.ollama_client, ollama.OllamaClient)
 
 
+class OllamaErrorDetailTests(unittest.TestCase):
+    """Non-2xx Ollama responses should surface Ollama's own error text."""
+
+    CUDA_ERROR = (
+        "llama-server process has terminated: exit status 0xc0000409: "
+        "CUDA error: too many resources requested for launch"
+    )
+
+    def make_client(self, recorder: RecordingTransport):
+        ollama = load_ollama()
+        return ollama.OllamaClient(BASE_URL, transport=recorder.transport)
+
+    def test_chat_includes_ollama_error_detail_in_message(self) -> None:
+        ollama = load_ollama()
+        client = self.make_client(
+            RecordingTransport(json_body={"error": self.CUDA_ERROR}, status_code=500)
+        )
+        with self.assertRaises(ollama.OllamaError) as ctx:
+            client.chat("llama3:8b", [{"role": "user", "content": "Hi"}])
+        self.assertEqual(
+            str(ctx.exception), f"Ollama returned HTTP 500: {self.CUDA_ERROR}"
+        )
+
+    def test_post_chat_502_detail_includes_ollama_error_detail(self) -> None:
+        from app.main import create_app
+
+        client = self.make_client(
+            RecordingTransport(json_body={"error": self.CUDA_ERROR}, status_code=500)
+        )
+        app = create_app(settings=Settings(), ollama_client=client)
+        response = TestClient(app).post(
+            "/api/chat",
+            json={"messages": [{"role": "user", "content": "Hi"}], "model": "llama3:8b"},
+        )
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(
+            response.json()["detail"], f"Ollama returned HTTP 500: {self.CUDA_ERROR}"
+        )
+
+    def test_list_models_and_unload_include_ollama_error_detail(self) -> None:
+        ollama = load_ollama()
+        for method in ("list_models", "unload_model"):
+            with self.subTest(method=method):
+                client = self.make_client(
+                    RecordingTransport(json_body={"error": "boom"}, status_code=500)
+                )
+                with self.assertRaises(ollama.OllamaError) as ctx:
+                    if method == "list_models":
+                        client.list_models()
+                    else:
+                        client.unload_model("llama3:8b")
+                self.assertEqual(str(ctx.exception), "Ollama returned HTTP 500: boom")
+
+    def test_chat_falls_back_to_status_code_without_error_detail(self) -> None:
+        ollama = load_ollama()
+        cases = {
+            "non-json": {"text": "<html>Bad Gateway</html>"},
+            "empty": {"text": ""},
+            "json without error": {"json_body": {"message": "nope"}},
+            "blank error": {"json_body": {"error": "   "}},
+            "non-string error": {"json_body": {"error": {"code": 1}}},
+        }
+        for label, kwargs in cases.items():
+            with self.subTest(case=label):
+                client = self.make_client(RecordingTransport(status_code=502, **kwargs))
+                with self.assertRaises(ollama.OllamaError) as ctx:
+                    client.chat("llama3:8b", [{"role": "user", "content": "Hi"}])
+                self.assertNotIsInstance(ctx.exception, ollama.OllamaConnectionError)
+                self.assertEqual(str(ctx.exception), "Ollama returned HTTP 502")
+
+    def test_post_chat_502_detail_without_error_detail_keeps_status_code(self) -> None:
+        from app.main import create_app
+
+        client = self.make_client(RecordingTransport(status_code=500, text=""))
+        app = create_app(settings=Settings(), ollama_client=client)
+        response = TestClient(app).post(
+            "/api/chat",
+            json={"messages": [{"role": "user", "content": "Hi"}], "model": "llama3:8b"},
+        )
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(response.json()["detail"], "Ollama returned HTTP 500")
+
+
 if __name__ == "__main__":
     unittest.main()
