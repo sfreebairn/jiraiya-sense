@@ -6,91 +6,81 @@
   <meta name="theme-color" content="#14121a">
   <title>Jiraiya Sense</title>
   <style>
-    :root {
-      color-scheme: dark;
-      --bg: #14121a;
-      --panel: #1e1b28;
-      --border: #2f2a3d;
-      --text: #ece8f5;
-      --muted: #a39bb8;
-      --accent: #c084fc;
-      --ok: #4ade80;
-    }
-    * { box-sizing: border-box; }
-    html, body { margin: 0; padding: 0; }
-    body {
-      min-height: 100vh;
-      background: var(--bg);
-      color: var(--text);
-      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-      display: flex;
-      flex-direction: column;
-    }
-    header {
-      padding: max(1rem, env(safe-area-inset-top)) 1rem 1rem;
-      border-bottom: 1px solid var(--border);
-      background: var(--panel);
-    }
-    header h1 { margin: 0; font-size: 1.35rem; color: var(--accent); }
-    header p { margin: 0.25rem 0 0; color: var(--muted); font-size: 0.9rem; }
-    main {
-      flex: 1;
-      width: 100%;
-      max-width: 720px;
-      margin: 0 auto;
-      padding: 1rem;
-    }
-    .card {
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 1rem;
-      margin-bottom: 1rem;
-    }
-    .card h2 { margin: 0 0 0.5rem; font-size: 1.05rem; }
-    .status { display: flex; align-items: center; gap: 0.5rem; }
-    .dot { width: 0.65rem; height: 0.65rem; border-radius: 50%; background: var(--muted); }
-    .dot.ok { background: var(--ok); }
-    .dot.bad { background: #f87171; }
-    .muted { color: var(--muted); }
+    :root { color-scheme: dark; }
   </style>
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="/static/app.js" defer></script>
 </head>
 <body>
-  <header>
-    <h1>Jiraiya Sense</h1>
-    <p>Local-first narrative roleplay chat and scene illustration</p>
-  </header>
-  <main>
-    <section class="card" aria-live="polite">
-      <h2>Server status</h2>
-      <div class="status">
-        <span class="dot" id="status-dot"></span>
-        <span id="status-text">Checking&hellip;</span>
+  <div class="app-shell">
+    <header class="topbar">
+      <div>
+        <h1>Jiraiya Sense</h1>
+        <p>Local-first story chat</p>
       </div>
-    </section>
-    <section class="card">
-      <h2>Chat</h2>
-      <p class="muted">The mobile-first chat UI arrives in Iteration 1.</p>
-    </section>
-  </main>
-  <script>
-    (async function () {
-      const dot = document.getElementById("status-dot");
-      const text = document.getElementById("status-text");
-      try {
-        const res = await fetch("/api/health");
-        const data = await res.json();
-        if (res.ok && data.status === "ok") {
-          dot.className = "dot ok";
-          text.textContent = data.app + " v" + data.version + " is running";
-        } else {
-          throw new Error("unexpected response");
-        }
-      } catch (err) {
-        dot.className = "dot bad";
-        text.textContent = "Server unreachable";
-      }
-    })();
-  </script>
+      <div class="server-status" aria-live="polite">
+        <span class="status-dot" id="status-dot" aria-hidden="true"></span>
+        <span id="status-text" data-health-endpoint="/api/health">Checking server&hellip;</span>
+      </div>
+    </header>
+
+    <div class="app-layout">
+      <aside class="story-sidebar" aria-label="Stories">
+        <div class="sidebar-heading">
+          <h2>Stories</h2>
+          <button class="button button-primary" id="new-story-button" type="button">New story</button>
+        </div>
+        <ul class="story-list" id="story-list" aria-label="Your stories"></ul>
+
+        <form class="new-story-form" id="new-story-form" hidden>
+          <h3>Create a story</h3>
+          <label for="story-title-input">Title</label>
+          <input id="story-title-input" name="title" type="text" maxlength="200" required>
+          <label for="setup-prompt-input">Story setup</label>
+          <textarea id="setup-prompt-input" name="setup_prompt" rows="4" placeholder="Set the scene and describe the characters..."></textarea>
+          <label for="visual-style-select">Visual style</label>
+          <select id="visual-style-select" name="visual_style">
+            <option value="photorealistic">Photorealistic</option>
+            <option value="anime">Anime</option>
+            <option value="digital-art">Digital art</option>
+            <option value="oil-painting">Oil painting</option>
+            <option value="watercolor">Watercolor</option>
+          </select>
+          <label for="model-select">Model</label>
+          <select id="model-select" name="model">
+            <option value="">Default model</option>
+          </select>
+          <div class="form-actions">
+            <button class="button button-primary" type="submit">Create story</button>
+            <button class="button button-secondary" id="cancel-new-story-button" type="button">Cancel</button>
+          </div>
+        </form>
+      </aside>
+
+      <main class="chat-panel">
+        <section class="empty-state" id="empty-state">
+          <div class="empty-state-card">
+            <span class="empty-mark" aria-hidden="true">✦</span>
+            <h2>Your next story starts here</h2>
+            <p>Create a story or choose one from your list to begin chatting.</p>
+          </div>
+        </section>
+
+        <section class="chat-view" id="chat-view" hidden>
+          <div class="chat-heading">
+            <h2 id="active-story-title"></h2>
+            <button class="button button-danger" id="delete-story-button" type="button">Delete story</button>
+          </div>
+          <div class="error-banner" id="error-banner" role="alert" hidden></div>
+          <div class="chat-transcript" id="chat-transcript" aria-live="polite" aria-label="Conversation"></div>
+          <form class="composer" id="composer-form">
+            <label class="visually-hidden" for="message-input">Your message</label>
+            <textarea id="message-input" name="content" rows="1" placeholder="Write a message..." required></textarea>
+            <button class="button button-primary send-button" id="send-button" type="submit">Send</button>
+          </form>
+        </section>
+      </main>
+    </div>
+  </div>
 </body>
 </html>

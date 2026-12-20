@@ -16,6 +16,7 @@ class Settings:
     ollama_model: str = ""
     image_backend_url: str = "http://127.0.0.1:8188"
     data_dir: str = "data"
+    db_path: str = "data/jiraiya_sense.db"
 
 
 def _env(name: str, default: str) -> str:
@@ -40,4 +41,5 @@ def load_settings() -> Settings:
         ollama_model=_env("OLLAMA_MODEL", Settings.ollama_model),
         image_backend_url=_env("IMAGE_BACKEND_URL", Settings.image_backend_url),
         data_dir=_env("DATA_DIR", Settings.data_dir),
+        db_path=_env("JIRAIYA_DB_PATH", Settings.db_path),
     )
