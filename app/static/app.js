@@ -14,6 +14,20 @@
     emptyState: document.getElementById("empty-state"),
     chatView: document.getElementById("chat-view"),
     activeStoryTitle: document.getElementById("active-story-title"),
+    storyDetailsButton: document.getElementById("story-details-button"),
+    storyDetailsPanel: document.getElementById("story-details-panel"),
+    storyMemoryForm: document.getElementById("story-memory-form"),
+    editSetupPrompt: document.getElementById("edit-setup-prompt"),
+    editStoryMemory: document.getElementById("edit-story-memory"),
+    editVisualStyle: document.getElementById("edit-visual-style"),
+    storyMemoryStatus: document.getElementById("story-memory-status"),
+    characterList: document.getElementById("character-list"),
+    characterForm: document.getElementById("character-form"),
+    characterNameInput: document.getElementById("character-name-input"),
+    characterDescriptionInput: document.getElementById("character-description-input"),
+    characterAppearanceInput: document.getElementById("character-appearance-input"),
+    saveCharacterButton: document.getElementById("save-character-button"),
+    cancelCharacterButton: document.getElementById("cancel-character-button"),
     transcript: document.getElementById("chat-transcript"),
     composerForm: document.getElementById("composer-form"),
     messageInput: document.getElementById("message-input"),
@@ -27,6 +41,8 @@
     stories: [],
     story: null,
     messages: [],
+    characters: [],
+    editingCharacterId: null,
     sending: false,
     preferredModel: "",
   };
@@ -139,7 +155,12 @@
       const data = await request(`/api/stories/${storyId}`);
       state.story = data.story;
       state.messages = data.messages;
+      state.characters = data.characters || [];
       elements.activeStoryTitle.textContent = data.story.title;
+      elements.storyDetailsPanel.hidden = true;
+      elements.storyDetailsButton.setAttribute("aria-expanded", "false");
+      elements.storyMemoryStatus.textContent = "";
+      resetCharacterForm();
       elements.emptyState.hidden = true;
       elements.chatView.hidden = false;
       setComposerEnabled(true);
@@ -214,6 +235,10 @@
       await request(`/api/stories/${state.story.id}`, { method: "DELETE" });
       state.story = null;
       state.messages = [];
+      state.characters = [];
+      elements.storyDetailsPanel.hidden = true;
+      elements.storyDetailsButton.setAttribute("aria-expanded", "false");
+      resetCharacterForm();
       elements.chatView.hidden = true;
       elements.emptyState.hidden = false;
       setComposerEnabled(false);
@@ -239,6 +264,169 @@
       elements.activeStoryTitle.textContent = data.story.title;
       renderMessages();
       await refreshStories();
+    } catch (error) {
+      return;
+    }
+  }
+
+  function resetCharacterForm() {
+    state.editingCharacterId = null;
+    elements.characterForm.reset();
+    elements.saveCharacterButton.textContent = "Add character";
+    elements.cancelCharacterButton.hidden = true;
+  }
+
+  function renderCharacters() {
+    elements.characterList.replaceChildren();
+    if (state.characters.length === 0) {
+      const empty = document.createElement("li");
+      empty.className = "character-empty";
+      empty.textContent = "No characters yet.";
+      elements.characterList.append(empty);
+      return;
+    }
+
+    for (const character of state.characters) {
+      const item = document.createElement("li");
+      item.className = "character-item";
+
+      const name = document.createElement("h4");
+      name.textContent = character.name;
+      item.append(name);
+
+      if (character.appearance) {
+        const appearance = document.createElement("p");
+        appearance.className = "character-appearance";
+        appearance.textContent = character.appearance;
+        item.append(appearance);
+      }
+      if (character.notes) {
+        const notes = document.createElement("p");
+        notes.className = "character-notes";
+        notes.textContent = character.notes;
+        item.append(notes);
+      }
+
+      const actions = document.createElement("div");
+      actions.className = "character-actions";
+      const edit = document.createElement("button");
+      edit.className = "button button-secondary character-edit-button";
+      edit.type = "button";
+      edit.textContent = "Edit";
+      edit.addEventListener("click", () => editCharacter(character));
+      const remove = document.createElement("button");
+      remove.className = "button button-danger character-delete-button";
+      remove.type = "button";
+      remove.textContent = "Delete";
+      remove.addEventListener("click", () => deleteCharacter(character));
+      actions.append(edit, remove);
+      item.append(actions);
+      elements.characterList.append(item);
+    }
+  }
+
+  async function refreshCharacters() {
+    if (!state.story) {
+      return;
+    }
+    try {
+      const data = await request(
+        `/api/stories/${state.story.id}/characters`,
+      );
+      state.characters = data.characters;
+      renderCharacters();
+    } catch (error) {
+      return;
+    }
+  }
+
+  function editCharacter(character) {
+    state.editingCharacterId = character.id;
+    elements.characterNameInput.value = character.name;
+    elements.characterDescriptionInput.value = character.notes || "";
+    elements.characterAppearanceInput.value = character.appearance || "";
+    elements.saveCharacterButton.textContent = "Save character";
+    elements.cancelCharacterButton.hidden = false;
+    elements.characterNameInput.focus();
+  }
+
+  async function deleteCharacter(character) {
+    if (!state.story || !confirm("Delete this character?")) {
+      return;
+    }
+    try {
+      await request(
+        `/api/stories/${state.story.id}/characters/${character.id}`,
+        { method: "DELETE" },
+      );
+      if (state.editingCharacterId === character.id) {
+        resetCharacterForm();
+      }
+      await refreshCharacters();
+    } catch (error) {
+      return;
+    }
+  }
+
+  async function saveStoryMemory(event) {
+    event.preventDefault();
+    if (!state.story) {
+      return;
+    }
+    try {
+      const data = await request(`/api/stories/${state.story.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          setup_prompt: elements.editSetupPrompt.value,
+          story_memory: elements.editStoryMemory.value,
+          visual_style: elements.editVisualStyle.value,
+        }),
+      });
+      state.story = data.story;
+      elements.storyMemoryStatus.textContent = "Saved";
+      await refreshStories();
+      window.setTimeout(() => {
+        elements.storyMemoryStatus.textContent = "";
+      }, 3000);
+    } catch (error) {
+      return;
+    }
+  }
+
+  async function saveCharacter(event) {
+    event.preventDefault();
+    if (!state.story) {
+      return;
+    }
+    const name = elements.characterNameInput.value;
+    if (!name.trim()) {
+      return;
+    }
+    const body = {
+      name,
+      notes: elements.characterDescriptionInput.value,
+      appearance: elements.characterAppearanceInput.value,
+    };
+    try {
+      if (state.editingCharacterId !== null) {
+        await request(
+          `/api/stories/${state.story.id}/characters/${state.editingCharacterId}`,
+          {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          },
+        );
+      } else {
+        await request(`/api/stories/${state.story.id}/characters`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+      }
+      resetCharacterForm();
+      await refreshCharacters();
     } catch (error) {
       return;
     }
@@ -454,7 +642,28 @@
   elements.cancelNewStoryButton.addEventListener("click", () => {
     elements.newStoryForm.hidden = true;
   });
+  elements.storyDetailsButton.addEventListener("click", () => {
+    if (!state.story) {
+      return;
+    }
+    elements.storyDetailsPanel.hidden = !elements.storyDetailsPanel.hidden;
+    elements.storyDetailsButton.setAttribute(
+      "aria-expanded",
+      String(!elements.storyDetailsPanel.hidden),
+    );
+    if (!elements.storyDetailsPanel.hidden) {
+      elements.editSetupPrompt.value = state.story.setup_prompt || "";
+      elements.editStoryMemory.value = state.story.story_memory || "";
+      elements.editVisualStyle.value =
+        state.story.visual_style || "photorealistic";
+      elements.storyMemoryStatus.textContent = "";
+      renderCharacters();
+    }
+  });
   elements.newStoryForm.addEventListener("submit", createStory);
+  elements.storyMemoryForm.addEventListener("submit", saveStoryMemory);
+  elements.characterForm.addEventListener("submit", saveCharacter);
+  elements.cancelCharacterButton.addEventListener("click", resetCharacterForm);
   elements.deleteStoryButton.addEventListener("click", deleteStory);
   elements.composerForm.addEventListener("submit", sendMessage);
 
