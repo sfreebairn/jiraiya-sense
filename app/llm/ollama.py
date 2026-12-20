@@ -82,6 +82,7 @@ class OllamaClient:
         model: str,
         messages: list[dict[str, str]],
         options: dict | None = None,
+        format: str | dict | None = None,
     ) -> str:
         if not isinstance(model, str) or not model.strip():
             raise ValueError("model must be a non-empty string")
@@ -95,6 +96,8 @@ class OllamaClient:
         }
         if options is not None:
             body["options"] = options
+        if format is not None:
+            body["format"] = format
 
         try:
             with self._client() as client:

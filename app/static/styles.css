@@ -383,6 +383,10 @@ select:focus-visible {
   font-size: 0.84rem;
 }
 
+#auto-memory-button {
+  min-height: 44px;
+}
+
 .characters-section {
   display: grid;
   gap: 0.65rem;

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict
 from pathlib import Path
 
@@ -81,10 +82,57 @@ class UpdateCharacterRequest(BaseModel):
     reference_image_path: str | None = None
 
 
+class AutoMemoryRequest(BaseModel):
+    model: str | None = None
+    options: dict | None = None
+
+
 def _story_json(story) -> dict:
     data = asdict(story)
     data["visual_style"] = data.pop("style")
     return data
+
+
+def _parse_json_object(text: str) -> dict | None:
+    if not isinstance(text, str) or not text.strip():
+        return None
+
+    stripped = text.strip()
+    try:
+        parsed = json.loads(stripped)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        parsed = None
+    else:
+        return parsed if isinstance(parsed, dict) else None
+
+    fenced = []
+    for match in re.finditer(
+        r"```(?:json)?\s*(.*?)```",
+        text,
+        flags=re.IGNORECASE | re.DOTALL,
+    ):
+        fenced.append(match.group(1).strip())
+
+    for candidate in fenced:
+        try:
+            parsed = json.loads(candidate)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            continue
+        if isinstance(parsed, dict):
+            return parsed
+        return None
+
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end >= start:
+        candidate = text[start:end + 1]
+        try:
+            parsed = json.loads(candidate)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            parsed = None
+        if isinstance(parsed, dict):
+            return parsed
+    return None
 
 
 def create_app(
@@ -328,6 +376,162 @@ def create_app(
         except StoryNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         return {"story": _story_json(story)}
+
+    @app.post("/api/stories/{story_id}/auto-memory")
+    def auto_memory(
+        story_id: int,
+        request: AutoMemoryRequest | None = None,
+    ) -> dict:
+        store = app.state.story_store
+        try:
+            story = store.get_story(story_id)
+        except StoryNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        messages = store.list_messages(story_id)
+        if not messages:
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot auto-update memory for a story with no messages.",
+            )
+
+        request_model = ""
+        options = None
+        if request is not None:
+            request_model = request.model.strip() if request.model else ""
+            options = request.options
+        story_model = story.model.strip() if story.model else ""
+        settings_model = app.state.settings.ollama_model
+        settings_model = settings_model.strip() if settings_model else ""
+        used_model = request_model or story_model or settings_model
+        if not used_model:
+            raise HTTPException(
+                status_code=400,
+                detail="No model specified. Set a model for the story or OLLAMA_MODEL.",
+            )
+
+        existing_characters = store.list_characters(story_id)
+        system_sections = [
+            "You extract concise, pinned Story Memory and character profiles "
+            "from a roleplay conversation.",
+            "Keep existing character names exactly as they are. Keep facts "
+            "already pinned unless the conversation clearly updates them.",
+            "Reply with ONLY a single JSON object and nothing else: no "
+            "markdown fences, no commentary before or after it.",
+            'The JSON object must have exactly two keys: "story_memory" '
+            "(a string with the concise updated pinned summary) and "
+            '"characters" (an array of objects, one per character, each with '
+            'the string fields "name", "notes", and "appearance"). Shape: '
+            '{"story_memory":"...","characters":[{"name":"...","notes":"...","appearance":"..."}]}',
+            'If there are no characters, use an empty array for "characters". '
+            "Every value must be valid JSON with double-quoted strings.",
+        ]
+        if story.setup_prompt.strip():
+            system_sections.append("Story setup:\n" + story.setup_prompt.strip())
+        if story.story_memory.strip():
+            system_sections.append(
+                "Existing story memory:\n" + story.story_memory.strip()
+            )
+        if existing_characters:
+            character_lines = []
+            for character in existing_characters:
+                details = []
+                if character.appearance.strip():
+                    details.append("appearance: " + character.appearance.strip())
+                if character.notes.strip():
+                    details.append("notes: " + character.notes.strip())
+                character_lines.append(
+                    "- " + character.name
+                    + (": " + "; ".join(details) if details else "")
+                )
+            system_sections.append("Existing characters:\n" + "\n".join(character_lines))
+
+        transcript = "\n".join(
+            f"{message.role}: {message.content}" for message in messages
+        )
+        ollama_messages = [
+            {"role": "system", "content": "\n\n".join(system_sections)},
+            {
+                "role": "user",
+                "content": "Conversation transcript:\n"
+                + transcript
+                + "\n\nReturn ONLY the JSON object described above.",
+            },
+        ]
+
+        try:
+            reply = app.state.ollama_client.chat(
+                model=used_model,
+                messages=ollama_messages,
+                options=options,
+                format="json",
+            )
+        except OllamaConnectionError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except OllamaError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+        data = _parse_json_object(reply)
+        if data is None:
+            raise HTTPException(
+                status_code=502,
+                detail="The model did not return valid JSON for memory.",
+            )
+
+        story_memory = data.get("story_memory")
+        if isinstance(story_memory, str) and story_memory.strip():
+            story = store.update_story(
+                story_id,
+                story_memory=story_memory.strip(),
+            )
+
+        characters = data.get("characters")
+        if isinstance(characters, list):
+            known_characters = list(existing_characters)
+            for item in characters:
+                if not isinstance(item, dict):
+                    continue
+                name = item.get("name")
+                if not isinstance(name, str) or not name.strip():
+                    continue
+                name = name.strip()
+
+                existing = next(
+                    (
+                        character
+                        for character in known_characters
+                        if character.name.strip().casefold() == name.casefold()
+                    ),
+                    None,
+                )
+                if existing is not None:
+                    updates = {}
+                    if isinstance(item.get("notes"), str):
+                        updates["notes"] = item["notes"]
+                    if isinstance(item.get("appearance"), str):
+                        updates["appearance"] = item["appearance"]
+                    if updates:
+                        store.update_character(existing.id, **updates)
+                else:
+                    new_character = store.add_character(
+                        story_id,
+                        name=name,
+                        notes=item["notes"] if isinstance(item.get("notes"), str) else "",
+                        appearance=(
+                            item["appearance"]
+                            if isinstance(item.get("appearance"), str)
+                            else ""
+                        ),
+                    )
+                    known_characters.append(new_character)
+
+        updated_story = store.get_story(story_id)
+        updated_characters = store.list_characters(story_id)
+        return {
+            "story": _story_json(updated_story),
+            "characters": [asdict(character) for character in updated_characters],
+            "model": used_model,
+        }
 
     @app.delete("/api/stories/{story_id}")
     def delete_story(story_id: int) -> dict:
