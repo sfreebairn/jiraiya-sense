@@ -1,0 +1,444 @@
+<#
+.SYNOPSIS
+    Jiraiya Sense Windows setup and environment verification.
+
+.DESCRIPTION
+    Checks and installs Git, Python 3.10+, the local .venv and requirements,
+    reports the NVIDIA GPU, checks and installs Ollama, pulls a default
+    roleplay model if none is installed, then runs the environment check and
+    the test suite. Written for Windows PowerShell 5.1.
+
+.EXAMPLE
+    .\setup.bat
+    .\setup.bat -SkipModelPull
+    .\setup.bat -DefaultModel "llama3:8b"
+#>
+[CmdletBinding()]
+param(
+    [string]$DefaultModel = "hf.co/bartowski/MN-12B-Mag-Mell-R1-GGUF:Q4_K_M",
+    [switch]$SkipModelPull
+)
+
+$ErrorActionPreference = "Continue"
+
+$RepoRoot = Split-Path -Parent $PSScriptRoot
+$VenvDir = Join-Path $RepoRoot ".venv"
+$VenvPython = Join-Path $VenvDir "Scripts\python.exe"
+$OllamaUrl = "http://127.0.0.1:11434"
+$MinPythonMajor = 3
+$MinPythonMinor = 10
+$Problems = @()
+
+function Write-Step {
+    param([string]$Message)
+    Write-Host ""
+    Write-Host "==> $Message" -ForegroundColor Cyan
+}
+
+function Write-Ok {
+    param([string]$Message)
+    Write-Host "    [ OK ] $Message" -ForegroundColor Green
+}
+
+function Write-Warn {
+    param([string]$Message)
+    Write-Host "    [WARN] $Message" -ForegroundColor Yellow
+}
+
+function Write-Fail {
+    param([string]$Message)
+    Write-Host "    [FAIL] $Message" -ForegroundColor Red
+}
+
+function Update-SessionPath {
+    # Reload PATH from the registry so tools installed by winget are found
+    # right away, without opening a new terminal or rebooting.
+    $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
+    $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+    $parts = @()
+    if ($machinePath) { $parts += $machinePath }
+    if ($userPath) { $parts += $userPath }
+    if ($parts.Count -gt 0) {
+        $env:Path = ($parts -join ";")
+    }
+    # Per-user installs sometimes live in these folders.
+    $extraDirs = @()
+    if ($env:LOCALAPPDATA) {
+        $extraDirs += (Join-Path $env:LOCALAPPDATA "Programs\Ollama")
+    }
+    if ($env:ProgramFiles) {
+        $extraDirs += (Join-Path $env:ProgramFiles "Git\cmd")
+    }
+    foreach ($dir in $extraDirs) {
+        if ($dir -and (Test-Path $dir) -and (($env:Path -split ";") -notcontains $dir)) {
+            $env:Path = "$env:Path;$dir"
+        }
+    }
+}
+
+function Test-CommandExists {
+    param([string]$Name)
+    $cmd = Get-Command $Name -ErrorAction SilentlyContinue
+    return ($null -ne $cmd)
+}
+
+function Test-Winget {
+    if (Test-CommandExists "winget") {
+        return $true
+    }
+    Write-Fail "winget is not available. Install 'App Installer' from the Microsoft Store, then run setup again."
+    return $false
+}
+
+function Install-WithWinget {
+    param(
+        [string]$Id,
+        [string]$DisplayName,
+        [string]$Note = ""
+    )
+    if (-not (Test-Winget)) {
+        return
+    }
+    Write-Host "    Installing $DisplayName with winget ($Id)..."
+    if ($Note) {
+        Write-Host "    $Note" -ForegroundColor DarkGray
+    }
+    # Run winget directly on the console (not piped through Out-Host) so its live download progress bar renders.
+    $wingetArgs = @(
+        "install", "--id", $Id, "-e", "--source", "winget",
+        "--accept-package-agreements", "--accept-source-agreements"
+    )
+    $proc = Start-Process -FilePath "winget" -ArgumentList $wingetArgs -NoNewWindow -Wait -PassThru
+    $code = $proc.ExitCode
+    Update-SessionPath
+    if ($code -ne 0) {
+        Write-Warn "winget exited with code $code for $DisplayName."
+    }
+}
+
+function Get-PythonLauncher {
+    # Returns @{ Exe = "..."; Args = @("...") } for a real Python >= 3.10,
+    # or $null. Skips the Microsoft Store app-execution-alias stub in
+    # %LOCALAPPDATA%\Microsoft\WindowsApps, which is not a real Python.
+    $candidates = @(
+        @{ Exe = "py"; Args = @("-3") },
+        @{ Exe = "python"; Args = @() },
+        @{ Exe = "python3"; Args = @() }
+    )
+    foreach ($candidate in $candidates) {
+        $commands = @(Get-Command $candidate.Exe -All -ErrorAction SilentlyContinue)
+        foreach ($command in $commands) {
+            if ($command.CommandType -ne "Application") { continue }
+            if ($command.Source -and $command.Source -like "*\WindowsApps\*") { continue }
+            $versionArgs = @($candidate.Args) + @("-c", "import sys; print('%d.%d' % sys.version_info[:2])")
+            try {
+                $output = & $command.Source @versionArgs 2>$null
+            } catch {
+                continue
+            }
+            if ($LASTEXITCODE -ne 0 -or -not $output) { continue }
+            $text = ([string]($output | Select-Object -First 1)).Trim()
+            if ($text -notmatch "^(\d+)\.(\d+)$") { continue }
+            $major = [int]$Matches[1]
+            $minor = [int]$Matches[2]
+            $newEnough = ($major -gt $MinPythonMajor) -or (($major -eq $MinPythonMajor) -and ($minor -ge $MinPythonMinor))
+            if ($newEnough) {
+                return @{ Exe = $command.Source; Args = @($candidate.Args); Version = $text }
+            }
+            Write-Warn "Found Python $text at $($command.Source), but 3.10 or newer is required."
+        }
+    }
+    return $null
+}
+
+function Get-OllamaTags {
+    try {
+        return Invoke-RestMethod -Uri "$OllamaUrl/api/tags" -Method Get -TimeoutSec 5 -ErrorAction Stop
+    } catch {
+        return $null
+    }
+}
+
+function Get-LanIPv4 {
+    $ip = $null
+    try {
+        $addresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
+            Where-Object {
+                $_.IPAddress -notlike "127.*" -and
+                $_.IPAddress -notlike "169.254.*" -and
+                $_.PrefixOrigin -ne "WellKnown"
+            })
+        # Prefer addresses on interfaces that have a default gateway.
+        $gatewayIndexes = @()
+        try {
+            $gatewayIndexes = @(Get-NetRoute -DestinationPrefix "0.0.0.0/0" -ErrorAction Stop |
+                Select-Object -ExpandProperty InterfaceIndex)
+        } catch {
+            $gatewayIndexes = @()
+        }
+        $preferred = @($addresses | Where-Object { $gatewayIndexes -contains $_.InterfaceIndex })
+        if ($preferred.Count -gt 0) {
+            $ip = $preferred[0].IPAddress
+        } elseif ($addresses.Count -gt 0) {
+            $ip = $addresses[0].IPAddress
+        }
+    } catch {
+        $ip = $null
+    }
+    if (-not $ip) {
+        try {
+            $lines = @(ipconfig | Select-String -Pattern "IPv4")
+            foreach ($line in $lines) {
+                if ($line.Line -match "(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})") {
+                    $candidate = $Matches[1]
+                    if ($candidate -notlike "127.*" -and $candidate -notlike "169.254.*") {
+                        $ip = $candidate
+                        break
+                    }
+                }
+            }
+        } catch {
+            $ip = $null
+        }
+    }
+    return $ip
+}
+
+Set-Location $RepoRoot
+Write-Host "Jiraiya Sense setup" -ForegroundColor Magenta
+Write-Host "Project folder: $RepoRoot"
+Update-SessionPath
+
+# ---------------------------------------------------------------------------
+Write-Step "Step 1/7: Git"
+if (Test-CommandExists "git") {
+    Write-Ok (& git --version)
+} else {
+    Write-Warn "Git not found."
+    Install-WithWinget -Id "Git.Git" -DisplayName "Git" -Note "(Downloading Git installer; live progress appears below.)"
+    if (Test-CommandExists "git") {
+        Write-Ok (& git --version)
+    } else {
+        Write-Fail "Git is still not available. Install it from https://git-scm.com/download/win"
+        $Problems += "Git"
+    }
+}
+
+# ---------------------------------------------------------------------------
+Write-Step "Step 2/7: Python 3.10 or newer"
+$python = Get-PythonLauncher
+if ($null -eq $python) {
+    Write-Warn "Python 3.10+ not found."
+    Install-WithWinget -Id "Python.Python.3.12" -DisplayName "Python 3.12" -Note "(Downloading Python 3.12; live progress appears below.)"
+    $python = Get-PythonLauncher
+}
+if ($null -ne $python) {
+    Write-Ok "Python $($python.Version) at $($python.Exe)"
+} else {
+    Write-Fail "Python 3.10+ is still not available. Install it from https://www.python.org/downloads/windows/"
+    $Problems += "Python"
+}
+
+# ---------------------------------------------------------------------------
+Write-Step "Step 3/7: Virtual environment and dependencies"
+if ($null -eq $python -and -not (Test-Path $VenvPython)) {
+    Write-Fail "Skipping .venv setup because Python 3.10+ is missing."
+    $Problems += ".venv"
+} else {
+    if (Test-Path $VenvPython) {
+        Write-Ok ".venv already exists."
+    } else {
+        Write-Host "    Creating .venv..."
+        $venvArgs = @($python.Args) + @("-m", "venv", $VenvDir)
+        & $python.Exe @venvArgs | Out-Host
+        if (Test-Path $VenvPython) {
+            Write-Ok "Created .venv."
+        } else {
+            Write-Fail "Could not create .venv."
+            $Problems += ".venv"
+        }
+    }
+    if (Test-Path $VenvPython) {
+        Write-Host "    Upgrading pip and installing requirements.txt..."
+        & $VenvPython -m pip install --upgrade pip --disable-pip-version-check
+        & $VenvPython -m pip install -r (Join-Path $RepoRoot "requirements.txt") --disable-pip-version-check
+        if ($LASTEXITCODE -eq 0) {
+            Write-Ok "Dependencies installed."
+        } else {
+            Write-Fail "pip install -r requirements.txt failed (exit code $LASTEXITCODE)."
+            $Problems += "requirements"
+        }
+    }
+}
+
+# ---------------------------------------------------------------------------
+Write-Step "Step 4/7: NVIDIA GPU"
+$nvidiaSmi = $null
+$smiCommand = Get-Command "nvidia-smi" -ErrorAction SilentlyContinue
+if ($null -ne $smiCommand) {
+    $nvidiaSmi = $smiCommand.Source
+} else {
+    if ($env:ProgramFiles) {
+        $smiPath = Join-Path $env:ProgramFiles "NVIDIA Corporation\NVSMI\nvidia-smi.exe"
+        if (Test-Path $smiPath) {
+            $nvidiaSmi = $smiPath
+        }
+    }
+}
+if ($null -ne $nvidiaSmi) {
+    $gpuInfo = & $nvidiaSmi --query-gpu=name,memory.total --format=csv,noheader 2>$null
+    $printed = $false
+    if ($LASTEXITCODE -eq 0 -and $gpuInfo) {
+        foreach ($line in @($gpuInfo)) {
+            if ($line) {
+                Write-Ok ([string]$line).Trim()
+                $printed = $true
+            }
+        }
+    }
+    if (-not $printed) {
+        Write-Warn "nvidia-smi did not report a GPU. Check the NVIDIA driver."
+    }
+} else {
+    Write-Warn "nvidia-smi not found. No NVIDIA GPU detected, or the NVIDIA driver is not installed."
+}
+
+# Pascal / GTX 10-series GPUs: Ollama 0.40.23+ crashes with
+# "CUDA error: too many resources requested for launch" unless CUDA kernel
+# fusion is disabled, and current Ollama builds need NVIDIA driver 570+.
+if ($null -ne $nvidiaSmi) {
+    $pascalPattern = "GTX\s*10\d\d|TITAN\s+Xp?\b|Tesla\s+P\d|Quadro\s+P\d"
+    $driverInfo = & $nvidiaSmi --query-gpu=name,driver_version --format=csv,noheader 2>$null
+    $pascalFound = $false
+    if ($LASTEXITCODE -eq 0 -and $driverInfo) {
+        foreach ($line in @($driverInfo)) {
+            $text = ([string]$line).Trim()
+            if (-not $text) { continue }
+            $parts = $text -split ","
+            $gpuName = $parts[0].Trim()
+            $driverVersion = ""
+            if ($parts.Count -gt 1) {
+                $driverVersion = $parts[1].Trim()
+            }
+            if ($gpuName -notmatch $pascalPattern) { continue }
+            $pascalFound = $true
+            if ($driverVersion -match "^(\d+)") {
+                $driverMajor = [int]$Matches[1]
+                if ($driverMajor -lt 570) {
+                    Write-Warn "$gpuName uses NVIDIA driver $driverVersion. Ollama requires NVIDIA driver 570+ for GTX 10-series / Pascal GPUs; please update the NVIDIA driver."
+                } else {
+                    Write-Ok "$gpuName NVIDIA driver $driverVersion (570+ required for Pascal)."
+                }
+            } else {
+                Write-Warn "$gpuName : could not read the NVIDIA driver version (570+ required for Pascal)."
+            }
+        }
+    }
+    if ($pascalFound) {
+        [Environment]::SetEnvironmentVariable("GGML_CUDA_DISABLE_FUSION", "1", "User")
+        $env:GGML_CUDA_DISABLE_FUSION = "1"
+        Write-Ok "Pascal / GTX 10-series GPU detected: set GGML_CUDA_DISABLE_FUSION=1 (User) to avoid the Ollama CUDA fusion crash."
+        Write-Host "    If Ollama is already running, quit it from the system tray and start it again so it picks up this setting." -ForegroundColor DarkGray
+    }
+}
+
+# ---------------------------------------------------------------------------
+Write-Step "Step 5/7: Ollama and default model"
+if (Test-CommandExists "ollama") {
+    Write-Ok "Ollama is installed."
+} else {
+    Write-Warn "Ollama not found."
+    Install-WithWinget -Id "Ollama.Ollama" -DisplayName "Ollama" -Note "(OllamaSetup.exe is ~700 MB-1 GB and can take a few minutes; watch your taskbar for any Windows prompt.)"
+    if (Test-CommandExists "ollama") {
+        Write-Ok "Ollama installed."
+    } else {
+        Write-Fail "Ollama is still not available. Install it from https://ollama.com/download"
+        $Problems += "Ollama"
+    }
+}
+
+$tags = Get-OllamaTags
+if ($null -eq $tags -and (Test-CommandExists "ollama")) {
+    Write-Host "    Ollama server is not responding; starting 'ollama serve' in the background..."
+    try {
+        Start-Process -FilePath "ollama" -ArgumentList "serve" -WindowStyle Hidden -ErrorAction Stop | Out-Null
+    } catch {
+        Write-Warn "Could not start 'ollama serve': $($_.Exception.Message)"
+    }
+    for ($i = 0; $i -lt 15; $i++) {
+        Start-Sleep -Seconds 1
+        $tags = Get-OllamaTags
+        if ($null -ne $tags) { break }
+    }
+}
+
+if ($null -eq $tags) {
+    Write-Fail "Ollama server is not reachable at $OllamaUrl."
+    $Problems += "Ollama server"
+} else {
+    $modelCount = 0
+    if ($tags.models) { $modelCount = @($tags.models).Count }
+    if ($modelCount -gt 0) {
+        $names = @($tags.models | ForEach-Object { $_.name }) -join ", "
+        Write-Ok "Ollama is running with $modelCount model(s): $names"
+    } elseif ($SkipModelPull) {
+        Write-Warn "Ollama is running, but no models are installed. Skipped model pull (-SkipModelPull)."
+    } elseif (Test-CommandExists "ollama") {
+        Write-Host "    No models installed. Pulling default model: $DefaultModel"
+        Write-Host "    (First download is ~7.5 GB and may take several minutes; live progress appears below.)" -ForegroundColor DarkGray
+        $pullProc = Start-Process -FilePath "ollama" -ArgumentList @("pull", $DefaultModel) -NoNewWindow -Wait -PassThru
+        if ($pullProc.ExitCode -eq 0) {
+            Write-Ok "Pulled $DefaultModel."
+        } else {
+            Write-Fail "ollama pull $DefaultModel failed (exit code $($pullProc.ExitCode))."
+            $Problems += "model pull"
+        }
+    } else {
+        Write-Warn "Ollama is running, but no models are installed and the ollama command was not found."
+    }
+}
+
+# ---------------------------------------------------------------------------
+Write-Step "Step 6/7: Environment verification and tests"
+$checkExit = 1
+$testExit = 1
+if (Test-Path $VenvPython) {
+    & $VenvPython -m app.setup_check | Out-Host
+    $checkExit = $LASTEXITCODE
+    Write-Host ""
+    & $VenvPython -m unittest discover -s tests -v | Out-Host
+    $testExit = $LASTEXITCODE
+    if ($checkExit -eq 0) { Write-Ok "Environment check passed." } else { Write-Fail "Environment check reported failures." }
+    if ($testExit -eq 0) { Write-Ok "Tests passed." } else { Write-Fail "Tests failed." }
+} else {
+    Write-Fail "Skipping verification because .venv\Scripts\python.exe is missing."
+}
+
+# ---------------------------------------------------------------------------
+Write-Step "Step 7/7: Next steps"
+$lanIp = Get-LanIPv4
+Write-Host ""
+Write-Host "Start the server (Command Prompt or PowerShell):"
+Write-Host ""
+Write-Host "    cd `"$RepoRoot`""
+Write-Host "    .venv\Scripts\python -m uvicorn app.main:app --host 0.0.0.0 --port 8000"
+Write-Host ""
+Write-Host "Open on this PC:   http://127.0.0.1:8000"
+if ($lanIp) {
+    Write-Host "Open on phone:     http://$($lanIp):8000   (phone must be on the same Wi-Fi/LAN)"
+} else {
+    Write-Host "Open on phone:     http://<PC-LAN-IP>:8000   (run 'ipconfig' to find the IPv4 address)"
+}
+Write-Host ""
+
+if ($Problems.Count -gt 0 -or $checkExit -ne 0 -or $testExit -ne 0) {
+    if ($Problems.Count -gt 0) {
+        Write-Fail ("Setup finished with problems: " + ($Problems -join ", "))
+    } else {
+        Write-Fail "Setup finished, but verification or tests failed (see above)."
+    }
+    exit 1
+}
+
+Write-Ok "Setup complete."
+exit 0

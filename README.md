@@ -31,7 +31,44 @@ through Windows Firewall on private networks.
 - Ollama (for chat, starting in Milestone 1)
 - ComfyUI or Forge (for images, starting in Milestone 3)
 
-## Setup (Windows)
+## Quick Setup (Windows)
+
+From Command Prompt or PowerShell 5.1, run the setup script:
+
+```bat
+cd jiraiya-sense
+.\setup.bat
+```
+
+It checks for Git, Python 3.10+, and Ollama and installs any that are missing
+with `winget`. It then creates `.venv`, installs `requirements.txt`, and
+reports your NVIDIA GPU. If Ollama has no models yet, it pulls the default
+roleplay model (`hf.co/bartowski/MN-12B-Mag-Mell-R1-GGUF:Q4_K_M`). Finally it
+runs the environment check and the test suite, and prints the server start
+command and the phone URL.
+
+To skip downloading the default model:
+
+```bat
+cd jiraiya-sense
+.\setup.bat -SkipModelPull
+```
+
+To use a different default model:
+
+```bat
+cd jiraiya-sense
+.\setup.bat -DefaultModel "llama3:8b"
+```
+
+To run only the environment check:
+
+```bat
+cd jiraiya-sense
+.venv\Scripts\python -m app.setup_check
+```
+
+## Manual Setup (Windows)
 
 Clone the repository:
 
