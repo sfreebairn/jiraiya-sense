@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import asdict
 from pathlib import Path
 
 import uvicorn
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -90,6 +91,40 @@ def create_app(
         else StoryStore(app.state.settings.db_path)
     )
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+    def build_story_messages(story, content: str) -> list[dict[str, str]]:
+        store = app.state.story_store
+        sections: list[str] = []
+        if story.setup_prompt.strip():
+            sections.append(story.setup_prompt.strip())
+        if story.story_memory.strip():
+            sections.append("Story memory:\n" + story.story_memory.strip())
+
+        characters = store.list_characters(story.id)
+        if characters:
+            character_lines = []
+            for character in characters:
+                line = "- " + character.name
+                if character.appearance.strip():
+                    line += ": " + character.appearance.strip()
+                if character.notes.strip():
+                    line += " (" + character.notes.strip() + ")"
+                character_lines.append(line)
+            sections.append("Characters:\n" + "\n".join(character_lines))
+        if story.style.strip():
+            sections.append("Visual style: " + story.style.strip())
+
+        ollama_messages: list[dict[str, str]] = []
+        if sections:
+            ollama_messages.append(
+                {"role": "system", "content": "\n\n".join(sections)}
+            )
+        ollama_messages.extend(
+            {"role": message.role, "content": message.content}
+            for message in store.list_messages(story.id)
+        )
+        ollama_messages.append({"role": "user", "content": content})
+        return ollama_messages
 
     @app.get("/api/health")
     def health() -> dict[str, str]:
@@ -227,36 +262,7 @@ def create_app(
                 detail="No model specified. Set a model for the story or OLLAMA_MODEL.",
             )
 
-        sections: list[str] = []
-        if story.setup_prompt.strip():
-            sections.append(story.setup_prompt.strip())
-        if story.story_memory.strip():
-            sections.append("Story memory:\n" + story.story_memory.strip())
-
-        characters = store.list_characters(story_id)
-        if characters:
-            character_lines = []
-            for character in characters:
-                line = "- " + character.name
-                if character.appearance.strip():
-                    line += ": " + character.appearance.strip()
-                if character.notes.strip():
-                    line += " (" + character.notes.strip() + ")"
-                character_lines.append(line)
-            sections.append("Characters:\n" + "\n".join(character_lines))
-        if story.style.strip():
-            sections.append("Visual style: " + story.style.strip())
-
-        ollama_messages: list[dict[str, str]] = []
-        if sections:
-            ollama_messages.append(
-                {"role": "system", "content": "\n\n".join(sections)}
-            )
-        ollama_messages.extend(
-            {"role": message.role, "content": message.content}
-            for message in store.list_messages(story_id)
-        )
-        ollama_messages.append({"role": "user", "content": request.content})
+        ollama_messages = build_story_messages(story, request.content)
 
         try:
             reply = app.state.ollama_client.chat(
@@ -280,6 +286,75 @@ def create_app(
             "user_message": asdict(user_message),
             "assistant_message": asdict(assistant_message),
         }
+
+    @app.post("/api/stories/{story_id}/messages/stream")
+    def stream_story_message(story_id: int, request: StoryMessageRequest):
+        store = app.state.story_store
+        try:
+            story = store.get_story(story_id)
+        except StoryNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        if not request.content.strip():
+            raise HTTPException(status_code=400, detail="content must not be blank")
+
+        request_model = request.model.strip() if request.model else ""
+        story_model = story.model.strip() if story.model else ""
+        settings_model = app.state.settings.ollama_model
+        settings_model = settings_model.strip() if settings_model else ""
+        used_model = request_model or story_model or settings_model
+        if not used_model:
+            raise HTTPException(
+                status_code=400,
+                detail="No model specified. Set a model for the story or OLLAMA_MODEL.",
+            )
+
+        ollama_messages = build_story_messages(story, request.content)
+
+        def sse_event(name: str, data: dict) -> str:
+            return f"event: {name}\ndata: {json.dumps(data)}\n\n"
+
+        def generate():
+            chunks: list[str] = []
+            try:
+                for chunk in app.state.ollama_client.chat_stream(
+                    model=used_model,
+                    messages=ollama_messages,
+                    options=request.options,
+                ):
+                    if chunk:
+                        chunks.append(chunk)
+                        yield sse_event("delta", {"content": chunk})
+            except OllamaError as exc:
+                yield sse_event("error", {"detail": str(exc)})
+                return
+
+            reply = "".join(chunks)
+            if not reply.strip():
+                yield sse_event(
+                    "error",
+                    {"detail": "Ollama returned an empty reply."},
+                )
+                return
+
+            user_message = store.append_message(story_id, "user", request.content)
+            assistant_message = store.append_message(story_id, "assistant", reply)
+            updated_story = store.get_story(story_id)
+            yield sse_event(
+                "done",
+                {
+                    "story": _story_json(updated_story),
+                    "model": used_model,
+                    "user_message": asdict(user_message),
+                    "assistant_message": asdict(assistant_message),
+                },
+            )
+
+        return StreamingResponse(
+            generate(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     @app.post("/api/stories/{story_id}/rollback")
     def rollback_story(story_id: int, request: RollbackRequest) -> dict:

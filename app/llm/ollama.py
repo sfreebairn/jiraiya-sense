@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Iterator
+
 import httpx
 
 
@@ -117,6 +120,59 @@ class OllamaClient:
         if not isinstance(content, str):
             raise OllamaError("Ollama response content is not a string")
         return content
+
+    def chat_stream(
+        self,
+        model: str,
+        messages: list[dict[str, str]],
+        options: dict | None = None,
+    ) -> Iterator[str]:
+        if not isinstance(model, str) or not model.strip():
+            raise ValueError("model must be a non-empty string")
+        if not isinstance(messages, list) or not messages:
+            raise ValueError("messages must be a non-empty list")
+
+        body: dict = {
+            "model": model,
+            "messages": messages,
+            "stream": True,
+        }
+        if options is not None:
+            body["options"] = options
+
+        try:
+            with self._client() as client:
+                with client.stream("POST", f"{self.base_url}/api/chat", json=body) as response:
+                    if not 200 <= response.status_code < 300:
+                        response.read()
+                        raise OllamaError(_status_error_message(response))
+
+                    for line in response.iter_lines():
+                        if not line or not line.strip():
+                            continue
+                        try:
+                            chunk = json.loads(line)
+                        except (json.JSONDecodeError, TypeError, ValueError) as exc:
+                            raise OllamaError("Ollama returned invalid JSON") from exc
+                        if not isinstance(chunk, dict):
+                            raise OllamaError("Ollama returned invalid JSON")
+
+                        error = chunk.get("error")
+                        if error:
+                            raise OllamaError(str(error))
+
+                        message = chunk.get("message")
+                        if isinstance(message, dict):
+                            content = message.get("content")
+                            if isinstance(content, str) and content:
+                                yield content
+
+                        if chunk.get("done") is True:
+                            break
+        except httpx.RequestError as exc:
+            raise OllamaConnectionError(
+                str(exc) or "Could not connect to Ollama"
+            ) from exc
 
     def unload_model(self, model: str) -> None:
         body = {"model": model, "keep_alive": 0}
