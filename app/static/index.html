@@ -69,8 +69,51 @@
         <section class="chat-view" id="chat-view" hidden>
           <div class="chat-heading">
             <h2 id="active-story-title"></h2>
-            <button class="button button-danger" id="delete-story-button" type="button">Delete story</button>
+            <div class="chat-actions">
+              <button class="button button-secondary" id="story-details-button" type="button"
+                      aria-controls="story-details-panel" aria-expanded="false">Memory &amp; Cast</button>
+              <button class="button button-danger" id="delete-story-button" type="button">Delete story</button>
+            </div>
           </div>
+          <section class="story-details-panel" id="story-details-panel" aria-label="Story memory and characters" hidden>
+            <form class="story-memory-form" id="story-memory-form">
+              <h3>Story memory &amp; setup</h3>
+              <label for="edit-setup-prompt">Story setup</label>
+              <textarea id="edit-setup-prompt" name="setup_prompt" rows="3"></textarea>
+              <label for="edit-story-memory">Story memory</label>
+              <textarea id="edit-story-memory" name="story_memory" rows="4"
+                        placeholder="Pinned facts, scene notes, ongoing state..."></textarea>
+              <label for="edit-visual-style">Visual style</label>
+              <select id="edit-visual-style" name="visual_style">
+                <option value="photorealistic">Photorealistic</option>
+                <option value="anime">Anime</option>
+                <option value="digital-art">Digital art</option>
+                <option value="oil-painting">Oil painting</option>
+                <option value="watercolor">Watercolor</option>
+              </select>
+              <div class="form-actions">
+                <button class="button button-primary" type="submit">Save memory</button>
+                <span class="story-memory-status" id="story-memory-status" aria-live="polite"></span>
+              </div>
+            </form>
+
+            <section class="characters-section">
+              <h3>Characters</h3>
+              <ul class="character-list" id="character-list" aria-label="Characters"></ul>
+              <form class="character-form" id="character-form">
+                <label for="character-name-input">Name</label>
+                <input id="character-name-input" name="name" type="text" maxlength="200" required>
+                <label for="character-description-input">Description</label>
+                <textarea id="character-description-input" name="notes" rows="2"></textarea>
+                <label for="character-appearance-input">Appearance</label>
+                <textarea id="character-appearance-input" name="appearance" rows="2"></textarea>
+                <div class="form-actions">
+                  <button class="button button-primary" id="save-character-button" type="submit">Add character</button>
+                  <button class="button button-secondary" id="cancel-character-button" type="button" hidden>Cancel</button>
+                </div>
+              </form>
+            </section>
+          </section>
           <div class="error-banner" id="error-banner" role="alert" hidden></div>
           <div class="chat-transcript" id="chat-transcript" aria-live="polite" aria-label="Conversation"></div>
           <form class="composer" id="composer-form">

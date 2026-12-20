@@ -20,6 +20,7 @@ from app.llm.ollama import (
     OllamaError,
 )
 from app.storage import (
+    CharacterNotFoundError,
     MessageNotFoundError,
     StoryNotFoundError,
     StoryStore,
@@ -64,6 +65,20 @@ class StoryMessageRequest(BaseModel):
 
 class RollbackRequest(BaseModel):
     message_id: int
+
+
+class CreateCharacterRequest(BaseModel):
+    name: str
+    appearance: str | None = None
+    notes: str | None = None
+    reference_image_path: str | None = None
+
+
+class UpdateCharacterRequest(BaseModel):
+    name: str | None = None
+    appearance: str | None = None
+    notes: str | None = None
+    reference_image_path: str | None = None
 
 
 def _story_json(story) -> dict:
@@ -125,6 +140,20 @@ def create_app(
         )
         ollama_messages.append({"role": "user", "content": content})
         return ollama_messages
+
+    def require_character_in_story(story_id: int, character_id: int):
+        store = app.state.story_store
+        try:
+            characters = store.list_characters(story_id)
+        except StoryNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        for character in characters:
+            if character.id == character_id:
+                return character
+        raise HTTPException(
+            status_code=404,
+            detail=f"Character {character_id} not found in story {story_id}",
+        )
 
     @app.get("/api/health")
     def health() -> dict[str, str]:
@@ -208,6 +237,74 @@ def create_app(
             "characters": [asdict(character) for character in characters],
             "messages": [asdict(message) for message in messages],
         }
+
+    @app.get("/api/stories/{story_id}/characters")
+    def list_characters(story_id: int) -> dict:
+        try:
+            characters = app.state.story_store.list_characters(story_id)
+        except StoryNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {"characters": [asdict(character) for character in characters]}
+
+    @app.post("/api/stories/{story_id}/characters", status_code=201)
+    def create_character(story_id: int, request: CreateCharacterRequest) -> dict:
+        if not request.name.strip():
+            raise HTTPException(status_code=400, detail="name must not be blank")
+        try:
+            character = app.state.story_store.add_character(
+                story_id,
+                request.name,
+                appearance=request.appearance or "",
+                notes=request.notes or "",
+                reference_image_path=request.reference_image_path,
+            )
+        except StoryNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"character": asdict(character)}
+
+    @app.patch("/api/stories/{story_id}/characters/{character_id}")
+    def update_character(
+        story_id: int,
+        character_id: int,
+        request: UpdateCharacterRequest,
+    ) -> dict:
+        require_character_in_story(story_id, character_id)
+
+        if "name" in request.model_fields_set and request.name is not None:
+            if not request.name.strip():
+                raise HTTPException(status_code=400, detail="name must not be blank")
+
+        updates = {}
+        if "name" in request.model_fields_set and request.name is not None:
+            updates["name"] = request.name
+        if "appearance" in request.model_fields_set and request.appearance is not None:
+            updates["appearance"] = request.appearance
+        if "notes" in request.model_fields_set and request.notes is not None:
+            updates["notes"] = request.notes
+        if "reference_image_path" in request.model_fields_set:
+            updates["reference_image_path"] = request.reference_image_path
+
+        try:
+            character = app.state.story_store.update_character(
+                character_id,
+                **updates,
+            )
+        except CharacterNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"character": asdict(character)}
+
+    @app.delete("/api/stories/{story_id}/characters/{character_id}")
+    def delete_character(story_id: int, character_id: int) -> dict:
+        require_character_in_story(story_id, character_id)
+        try:
+            app.state.story_store.delete_character(character_id)
+        except CharacterNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {"deleted": True, "character_id": character_id}
 
     @app.patch("/api/stories/{story_id}")
     def update_story(story_id: int, request: UpdateStoryRequest) -> dict:
