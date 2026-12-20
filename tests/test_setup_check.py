@@ -314,5 +314,17 @@ class SetupScriptSmokeTests(unittest.TestCase):
                 self.assertIn(expected, text)
 
 
+
+    def test_setup_ps1_preserves_live_download_progress(self) -> None:
+        setup_ps1 = Path(__file__).resolve().parent.parent / "scripts" / "setup.ps1"
+        text = setup_ps1.read_text(encoding="utf-8")
+        for line in text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("#"):
+                continue
+            if "winget" in stripped or "ollama pull" in stripped or "pip install" in stripped:
+                self.assertNotIn("Out-Host", stripped)
+
+
 if __name__ == "__main__":
     unittest.main()

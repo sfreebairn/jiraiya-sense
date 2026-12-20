@@ -93,19 +93,27 @@ function Test-Winget {
 function Install-WithWinget {
     param(
         [string]$Id,
-        [string]$DisplayName
+        [string]$DisplayName,
+        [string]$Note = ""
     )
     if (-not (Test-Winget)) {
-        return $false
+        return
     }
     Write-Host "    Installing $DisplayName with winget ($Id)..."
-    & winget install --id $Id -e --source winget --accept-package-agreements --accept-source-agreements | Out-Host
-    $code = $LASTEXITCODE
+    if ($Note) {
+        Write-Host "    $Note" -ForegroundColor DarkGray
+    }
+    # Run winget directly on the console (not piped through Out-Host) so its live download progress bar renders.
+    $wingetArgs = @(
+        "install", "--id", $Id, "-e", "--source", "winget",
+        "--accept-package-agreements", "--accept-source-agreements"
+    )
+    $proc = Start-Process -FilePath "winget" -ArgumentList $wingetArgs -NoNewWindow -Wait -PassThru
+    $code = $proc.ExitCode
     Update-SessionPath
     if ($code -ne 0) {
         Write-Warn "winget exited with code $code for $DisplayName."
     }
-    return $true
 }
 
 function Get-PythonLauncher {
@@ -207,7 +215,7 @@ if (Test-CommandExists "git") {
     Write-Ok (& git --version)
 } else {
     Write-Warn "Git not found."
-    Install-WithWinget -Id "Git.Git" -DisplayName "Git" | Out-Null
+    Install-WithWinget -Id "Git.Git" -DisplayName "Git" -Note "(Downloading Git installer; live progress appears below.)"
     if (Test-CommandExists "git") {
         Write-Ok (& git --version)
     } else {
@@ -221,7 +229,7 @@ Write-Step "Step 2/7: Python 3.10 or newer"
 $python = Get-PythonLauncher
 if ($null -eq $python) {
     Write-Warn "Python 3.10+ not found."
-    Install-WithWinget -Id "Python.Python.3.12" -DisplayName "Python 3.12" | Out-Null
+    Install-WithWinget -Id "Python.Python.3.12" -DisplayName "Python 3.12" -Note "(Downloading Python 3.12; live progress appears below.)"
     $python = Get-PythonLauncher
 }
 if ($null -ne $python) {
@@ -252,8 +260,8 @@ if ($null -eq $python -and -not (Test-Path $VenvPython)) {
     }
     if (Test-Path $VenvPython) {
         Write-Host "    Upgrading pip and installing requirements.txt..."
-        & $VenvPython -m pip install --upgrade pip --quiet --disable-pip-version-check | Out-Host
-        & $VenvPython -m pip install -r (Join-Path $RepoRoot "requirements.txt") --quiet --disable-pip-version-check | Out-Host
+        & $VenvPython -m pip install --upgrade pip --disable-pip-version-check
+        & $VenvPython -m pip install -r (Join-Path $RepoRoot "requirements.txt") --disable-pip-version-check
         if ($LASTEXITCODE -eq 0) {
             Write-Ok "Dependencies installed."
         } else {
@@ -301,7 +309,7 @@ if (Test-CommandExists "ollama") {
     Write-Ok "Ollama is installed."
 } else {
     Write-Warn "Ollama not found."
-    Install-WithWinget -Id "Ollama.Ollama" -DisplayName "Ollama" | Out-Null
+    Install-WithWinget -Id "Ollama.Ollama" -DisplayName "Ollama" -Note "(OllamaSetup.exe is ~700 MB-1 GB and can take a few minutes; watch your taskbar for any Windows prompt.)"
     if (Test-CommandExists "ollama") {
         Write-Ok "Ollama installed."
     } else {
@@ -338,12 +346,12 @@ if ($null -eq $tags) {
         Write-Warn "Ollama is running, but no models are installed. Skipped model pull (-SkipModelPull)."
     } elseif (Test-CommandExists "ollama") {
         Write-Host "    No models installed. Pulling default model: $DefaultModel"
-        Write-Host "    (This can take a while on the first run.)"
-        & ollama pull $DefaultModel | Out-Host
-        if ($LASTEXITCODE -eq 0) {
+        Write-Host "    (First download is ~7.5 GB and may take several minutes; live progress appears below.)" -ForegroundColor DarkGray
+        $pullProc = Start-Process -FilePath "ollama" -ArgumentList @("pull", $DefaultModel) -NoNewWindow -Wait -PassThru
+        if ($pullProc.ExitCode -eq 0) {
             Write-Ok "Pulled $DefaultModel."
         } else {
-            Write-Fail "ollama pull $DefaultModel failed (exit code $LASTEXITCODE)."
+            Write-Fail "ollama pull $DefaultModel failed (exit code $($pullProc.ExitCode))."
             $Problems += "model pull"
         }
     } else {
