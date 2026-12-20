@@ -59,9 +59,14 @@ class FakeOllamaClient:
     def list_models(self) -> list[str]:
         return [DEFAULT_MODEL]
 
-    def chat(self, model, messages, options=None) -> str:
+    def chat(self, model, messages, options=None, format=None) -> str:
         self.chat_calls.append(
-            {"model": model, "messages": [dict(m) for m in messages], "options": options}
+            {
+                "model": model,
+                "messages": [dict(m) for m in messages],
+                "options": options,
+                "format": format,
+            }
         )
         if self.error is not None:
             raise self.error
@@ -461,6 +466,20 @@ class AutoMemoryModelTests(AutoMemoryTestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(self.fake.chat_calls[0]["options"], {"temperature": 0.2})
 
+    def test_auto_memory_requests_json_format_from_model(self) -> None:
+        story = self.story_with_messages()
+        response = self.auto(story.id, {})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(len(self.fake.chat_calls), 1)
+        self.assertEqual(self.fake.chat_calls[0]["format"], "json")
+
+    def test_auto_memory_requests_json_format_with_options(self) -> None:
+        story = self.story_with_messages()
+        response = self.auto(story.id, {"options": {"temperature": 0.2}})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(self.fake.chat_calls[0]["format"], "json")
+        self.assertEqual(self.fake.chat_calls[0]["options"], {"temperature": 0.2})
+
 
 # ---------------------------------------------------------------------------
 # Prompt contents
@@ -497,6 +516,17 @@ class AutoMemoryPromptTests(AutoMemoryTestCase):
         self.assertIn("story_memory", prompt)
         self.assertIn("characters", prompt)
         self.assertRegex(prompt.lower(), r"only[^.]*json|json[^.]*only")
+
+
+    def test_prompt_describes_json_keys_and_character_fields(self) -> None:
+        story = self.story_with_messages()
+        response = self.auto(story.id, {})
+        self.assertEqual(response.status_code, 200, response.text)
+        prompt = self.fake.prompt_text()
+        for key in ('"story_memory"', '"characters"', '"name"', '"notes"', '"appearance"'):
+            with self.subTest(key=key):
+                self.assertIn(key, prompt)
+        self.assertIn("single JSON object", prompt)
 
     def test_prompt_uses_state_before_update(self) -> None:
         story = self.story_with_messages(story_memory="Before update marker.")

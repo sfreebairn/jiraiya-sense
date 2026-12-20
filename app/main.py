@@ -416,8 +416,15 @@ def create_app(
             "from a roleplay conversation.",
             "Keep existing character names exactly as they are. Keep facts "
             "already pinned unless the conversation clearly updates them.",
-            'Reply with ONLY a JSON object in exactly this shape: '
+            "Reply with ONLY a single JSON object and nothing else: no "
+            "markdown fences, no commentary before or after it.",
+            'The JSON object must have exactly two keys: "story_memory" '
+            "(a string with the concise updated pinned summary) and "
+            '"characters" (an array of objects, one per character, each with '
+            'the string fields "name", "notes", and "appearance"). Shape: '
             '{"story_memory":"...","characters":[{"name":"...","notes":"...","appearance":"..."}]}',
+            'If there are no characters, use an empty array for "characters". '
+            "Every value must be valid JSON with double-quoted strings.",
         ]
         if story.setup_prompt.strip():
             system_sections.append("Story setup:\n" + story.setup_prompt.strip())
@@ -457,6 +464,7 @@ def create_app(
                 model=used_model,
                 messages=ollama_messages,
                 options=options,
+                format="json",
             )
         except OllamaConnectionError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc

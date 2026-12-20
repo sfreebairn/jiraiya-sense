@@ -173,6 +173,61 @@ class OllamaClientTests(unittest.TestCase):
         self.assertEqual(reply, "Aye.")
         self.assertEqual(recorder.body(recorder.last)["options"], options)
 
+    def test_chat_sends_format_when_provided(self) -> None:
+        recorder = RecordingTransport(
+            json_body={"message": {"role": "assistant", "content": "{}"}}
+        )
+        client = self.make_client(recorder)
+        messages = [{"role": "user", "content": "Summarize."}]
+
+        reply = client.chat("llama3:8b", messages, format="json")
+
+        self.assertEqual(reply, "{}")
+        self.assertEqual(str(recorder.last.url), BASE_URL + "/api/chat")
+        self.assertEqual(
+            recorder.body(recorder.last),
+            {
+                "model": "llama3:8b",
+                "messages": messages,
+                "stream": False,
+                "format": "json",
+            },
+        )
+
+    def test_chat_sends_format_schema_dict_when_provided(self) -> None:
+        recorder = RecordingTransport(
+            json_body={"message": {"role": "assistant", "content": "{}"}}
+        )
+        client = self.make_client(recorder)
+        schema = {"type": "object", "properties": {"story_memory": {"type": "string"}}}
+
+        client.chat(
+            "llama3:8b",
+            [{"role": "user", "content": "Summarize."}],
+            options={"temperature": 0.2},
+            format=schema,
+        )
+
+        body = recorder.body(recorder.last)
+        self.assertEqual(body["format"], schema)
+        self.assertEqual(body["options"], {"temperature": 0.2})
+
+    def test_chat_omits_format_when_not_provided(self) -> None:
+        recorder = RecordingTransport(
+            json_body={"message": {"role": "assistant", "content": "Aye."}}
+        )
+        client = self.make_client(recorder)
+        messages = [{"role": "user", "content": "Ready?"}]
+
+        client.chat("llama3:8b", messages)
+        self.assertNotIn("format", recorder.body(recorder.last))
+
+        client.chat("llama3:8b", messages, format=None)
+        self.assertEqual(
+            recorder.body(recorder.last),
+            {"model": "llama3:8b", "messages": messages, "stream": False},
+        )
+
     def test_chat_raises_value_error_for_blank_model(self) -> None:
         recorder = RecordingTransport(json_body={})
         client = self.make_client(recorder)
