@@ -9,6 +9,10 @@
     setupInput: document.getElementById("setup-prompt-input"),
     styleSelect: document.getElementById("visual-style-select"),
     modelSelect: document.getElementById("model-select"),
+    modelSelectorGroup: document.getElementById("model-selector-group"),
+    initialCharactersSection: document.getElementById("initial-characters-section"),
+    initialCharactersList: document.getElementById("initial-characters-list"),
+    addInitialCharacterButton: document.getElementById("add-initial-character-button"),
     cancelNewStoryButton: document.getElementById("cancel-new-story-button"),
     deleteStoryButton: document.getElementById("delete-story-button"),
     emptyState: document.getElementById("empty-state"),
@@ -193,6 +197,9 @@
         state.preferredModel = "";
       }
       elements.modelSelect.value = state.preferredModel;
+      if (elements.modelSelectorGroup) {
+        elements.modelSelectorGroup.hidden = data.models.length <= 1;
+      }
     } catch (error) {
       elements.modelSelect.replaceChildren();
       const defaultOption = document.createElement("option");
@@ -200,6 +207,73 @@
       defaultOption.textContent = "Default model";
       elements.modelSelect.append(defaultOption);
     }
+  }
+
+  let initialCharacterSequence = 0;
+
+  function resetInitialCharacters() {
+    if (elements.initialCharactersList) {
+      elements.initialCharactersList.replaceChildren();
+    }
+  }
+
+  function addInitialCharacterRow() {
+    if (!elements.initialCharactersList) {
+      return;
+    }
+
+    initialCharacterSequence += 1;
+    const row = document.createElement("div");
+    row.className = "initial-character-row";
+
+    const nameLabel = document.createElement("label");
+    nameLabel.textContent = "Name";
+    const nameInput = document.createElement("input");
+    nameInput.type = "text";
+    nameInput.className = "initial-character-name";
+    nameInput.maxLength = 200;
+    nameInput.id = `initial-character-name-${initialCharacterSequence}`;
+    nameLabel.htmlFor = nameInput.id;
+
+    const notesLabel = document.createElement("label");
+    notesLabel.textContent = "Personality & role";
+    const notesInput = document.createElement("textarea");
+    notesInput.className = "initial-character-notes";
+    notesInput.rows = 2;
+    notesInput.placeholder =
+      "Who they are, how they act, relationship to the story";
+    notesInput.id = `initial-character-notes-${initialCharacterSequence}`;
+    notesLabel.htmlFor = notesInput.id;
+
+    const appearanceLabel = document.createElement("label");
+    appearanceLabel.textContent = "Appearance (for photos)";
+    const appearanceInput = document.createElement("textarea");
+    appearanceInput.className = "initial-character-appearance";
+    appearanceInput.rows = 2;
+    appearanceInput.placeholder =
+      "Physical traits: hair, eyes, build, outfit (used for photos)";
+    appearanceInput.id =
+      `initial-character-appearance-${initialCharacterSequence}`;
+    appearanceLabel.htmlFor = appearanceInput.id;
+
+    const removeButton = document.createElement("button");
+    removeButton.type = "button";
+    removeButton.className =
+      "button button-secondary initial-character-remove";
+    removeButton.textContent = "Remove";
+    removeButton.addEventListener("click", () => row.remove());
+
+    row.append(
+      nameLabel,
+      nameInput,
+      notesLabel,
+      notesInput,
+      appearanceLabel,
+      appearanceInput,
+      removeButton,
+    );
+    elements.initialCharactersList.append(row);
+    nameInput.focus();
   }
 
   async function createStory(event) {
@@ -212,6 +286,29 @@
     if (elements.modelSelect.value) {
       body.model = elements.modelSelect.value;
     }
+    const characters = [];
+    if (elements.initialCharactersList) {
+      for (const row of elements.initialCharactersList.querySelectorAll(
+        ".initial-character-row",
+      )) {
+        const name =
+          row.querySelector(".initial-character-name")?.value.trim() || "";
+        if (!name) {
+          continue;
+        }
+        characters.push({
+          name,
+          notes:
+            row.querySelector(".initial-character-notes")?.value.trim() || "",
+          appearance:
+            row.querySelector(".initial-character-appearance")?.value.trim() ||
+            "",
+        });
+      }
+    }
+    if (characters.length > 0) {
+      body.characters = characters;
+    }
     try {
       const data = await request("/api/stories", {
         method: "POST",
@@ -219,6 +316,7 @@
         body: JSON.stringify(body),
       });
       elements.newStoryForm.reset();
+      resetInitialCharacters();
       elements.modelSelect.value = state.preferredModel;
       elements.newStoryForm.hidden = true;
       await refreshStories();
@@ -664,6 +762,7 @@
   elements.newStoryButton.addEventListener("click", () => {
     elements.newStoryForm.hidden = !elements.newStoryForm.hidden;
     if (!elements.newStoryForm.hidden) {
+      resetInitialCharacters();
       if (elements.modelSelect.value === "" && state.preferredModel) {
         elements.modelSelect.value = state.preferredModel;
       }
@@ -671,6 +770,7 @@
     }
   });
   elements.cancelNewStoryButton.addEventListener("click", () => {
+    resetInitialCharacters();
     elements.newStoryForm.hidden = true;
   });
   elements.storyDetailsButton.addEventListener("click", () => {
@@ -692,12 +792,41 @@
     }
   });
   elements.newStoryForm.addEventListener("submit", createStory);
+  elements.addInitialCharacterButton.addEventListener(
+    "click",
+    addInitialCharacterRow,
+  );
   elements.storyMemoryForm.addEventListener("submit", saveStoryMemory);
   elements.autoMemoryButton.addEventListener("click", autoUpdateMemory);
   elements.characterForm.addEventListener("submit", saveCharacter);
   elements.cancelCharacterButton.addEventListener("click", resetCharacterForm);
   elements.deleteStoryButton.addEventListener("click", deleteStory);
   elements.composerForm.addEventListener("submit", sendMessage);
+
+  function updateAppHeight() {
+    const height = window.visualViewport
+      ? window.visualViewport.height
+      : window.innerHeight;
+    document.documentElement.style.setProperty(
+      "--app-height",
+      `${height}px`,
+    );
+  }
+
+  updateAppHeight();
+  window.addEventListener("resize", updateAppHeight);
+  window.addEventListener("orientationchange", updateAppHeight);
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener("resize", updateAppHeight);
+    window.visualViewport.addEventListener("scroll", updateAppHeight);
+  }
+  elements.messageInput.addEventListener("focus", () => {
+    window.setTimeout(() => {
+      updateAppHeight();
+      elements.composerForm.scrollIntoView({ block: "end" });
+      elements.transcript.scrollTop = elements.transcript.scrollHeight;
+    }, 300);
+  });
 
   setComposerEnabled(false);
   renderStoryList();

@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="theme-color" content="#14121a">
   <title>Jiraiya Sense</title>
   <style>
@@ -46,10 +46,17 @@
             <option value="oil-painting">Oil painting</option>
             <option value="watercolor">Watercolor</option>
           </select>
-          <label for="model-select">Model</label>
-          <select id="model-select" name="model">
-            <option value="">Default model</option>
-          </select>
+          <div class="model-selector-group" id="model-selector-group">
+            <label for="model-select">Model</label>
+            <select id="model-select" name="model">
+              <option value="">Default model</option>
+            </select>
+          </div>
+          <section class="initial-characters" id="initial-characters-section" aria-label="Starting characters (optional)">
+            <h4>Starting characters (optional)</h4>
+            <div class="initial-character-list" id="initial-characters-list"></div>
+            <button class="button button-secondary" id="add-initial-character-button" type="button">+ Add character</button>
+          </section>
           <div class="form-actions">
             <button class="button button-primary" type="submit">Create story</button>
             <button class="button button-secondary" id="cancel-new-story-button" type="button">Cancel</button>
@@ -104,10 +111,12 @@
               <form class="character-form" id="character-form">
                 <label for="character-name-input">Name</label>
                 <input id="character-name-input" name="name" type="text" maxlength="200" required>
-                <label for="character-description-input">Description</label>
-                <textarea id="character-description-input" name="notes" rows="2"></textarea>
-                <label for="character-appearance-input">Appearance</label>
-                <textarea id="character-appearance-input" name="appearance" rows="2"></textarea>
+                <label for="character-description-input">Personality &amp; role</label>
+                <textarea id="character-description-input" name="notes" rows="2"
+                          placeholder="Who they are, how they act, relationship to the story"></textarea>
+                <label for="character-appearance-input">Appearance (for photos)</label>
+                <textarea id="character-appearance-input" name="appearance" rows="2"
+                          placeholder="Physical traits: hair, eyes, build, outfit (used for photos)"></textarea>
                 <div class="form-actions">
                   <button class="button button-primary" id="save-character-button" type="submit">Add character</button>
                   <button class="button button-secondary" id="cancel-character-button" type="button" hidden>Cancel</button>
