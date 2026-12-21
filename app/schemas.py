@@ -52,6 +52,10 @@ class StoryMessageRequest(BaseModel):
     options: dict | None = None
 
 
+class UpdateMessageRequest(BaseModel):
+    content: str
+
+
 class GenerateImageRequest(BaseModel):
     model: str | None = None
     checkpoint: str | None = None

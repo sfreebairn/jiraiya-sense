@@ -13,7 +13,12 @@ from app.images.vram import release_comfyui_memory_before_chat
 from app.llm.ollama import OllamaConnectionError, OllamaError
 from app.prompts import build_story_messages
 from app.routes.common import message_json, resolve_model, story_json
-from app.schemas import ChatRequest, RollbackRequest, StoryMessageRequest
+from app.schemas import (
+    ChatRequest,
+    RollbackRequest,
+    StoryMessageRequest,
+    UpdateMessageRequest,
+)
 from app.storage import MessageNotFoundError, StoryNotFoundError
 
 APP_NAME = "Jiraiya Sense"
@@ -190,6 +195,29 @@ def stream_story_message(http_request: Request, story_id: int, request: StoryMes
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@router.patch("/api/stories/{story_id}/messages/{message_id}")
+def update_story_message(
+    http_request: Request,
+    story_id: int,
+    message_id: int,
+    request: UpdateMessageRequest,
+) -> dict:
+    if not request.content.strip():
+        raise HTTPException(status_code=400, detail="content must not be blank")
+    store = http_request.app.state.story_store
+    try:
+        updated_message = store.update_message(story_id, message_id, request.content)
+        updated_story = store.get_story(story_id)
+    except StoryNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except MessageNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {
+        "story": story_json(updated_story),
+        "message": message_json(updated_message),
+    }
 
 
 @router.post("/api/stories/{story_id}/rollback")

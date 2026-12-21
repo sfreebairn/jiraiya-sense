@@ -530,6 +530,36 @@ class StoryStore:
             ).fetchall()
             return [self._message(row) for row in rows]
 
+    def update_message(
+        self,
+        story_id: int,
+        message_id: int,
+        content: str,
+    ) -> Message:
+        """Update the text content of an existing message in a story."""
+        if not content.strip():
+            raise ValueError("content must not be blank")
+
+        with self._connection() as connection:
+            self._require_story(connection, story_id)
+            cursor = connection.execute(
+                "UPDATE messages SET content = ? WHERE story_id = ? AND id = ?",
+                (content, story_id, message_id),
+            )
+            if cursor.rowcount == 0:
+                raise MessageNotFoundError(
+                    f"Message {message_id} not found in story {story_id}"
+                )
+            connection.execute(
+                "UPDATE stories SET updated_at = ? WHERE id = ?",
+                (_now(), story_id),
+            )
+            row = connection.execute(
+                "SELECT * FROM messages WHERE story_id = ? AND id = ?",
+                (story_id, message_id),
+            ).fetchone()
+            return self._message(row)
+
     def set_message_image(
         self,
         story_id: int,

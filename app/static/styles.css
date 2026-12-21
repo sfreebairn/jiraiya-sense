@@ -724,9 +724,17 @@ select:focus-visible {
   font-size: 1.5rem;
 }
 
+.message-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+  margin: 0.35rem -0.5rem -0.45rem;
+}
+
+.edit-message-button,
 .rollback-button {
   min-height: 44px;
-  margin: 0.35rem -0.5rem -0.45rem;
   padding: 0.5rem;
   border: 0;
   border-radius: 0.45rem;
@@ -735,8 +743,44 @@ select:focus-visible {
   font-size: 0.78rem;
 }
 
+.edit-message-button:hover:not(:disabled),
 .rollback-button:hover {
   background: rgb(192 132 252 / 10%);
+}
+
+.edit-message-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.message-edit-form {
+  display: grid;
+  gap: 0.5rem;
+  margin-top: 0.25rem;
+}
+
+.message-edit-input {
+  width: 100%;
+  min-width: min(100%, 24rem);
+  min-height: 4.5rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--accent);
+  border-radius: 0.65rem;
+  background: #17151f;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.message-edit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.message-edit-actions .button {
+  min-height: 40px;
+  padding: 0.4rem 0.85rem;
+  font-size: 0.85rem;
 }
 
 .message.loading {

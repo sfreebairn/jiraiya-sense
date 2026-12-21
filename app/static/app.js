@@ -70,6 +70,7 @@
     messages: [],
     characters: [],
     editingCharacterId: null,
+    editingMessageId: null,
     sending: false,
     generatingImage: false,
     imagePrompts: {},
@@ -160,8 +161,11 @@
     }
   }
 
-  function renderMessages() {
+  function renderMessages(options = {}) {
+    const preserveScroll = Boolean(options && options.preserveScroll);
+    const previousScrollTop = elements.transcript.scrollTop;
     elements.transcript.replaceChildren();
+    let activeEditInput = null;
     for (const message of state.messages) {
       const bubble = document.createElement("article");
       bubble.className = `message ${message.role}`;
@@ -171,11 +175,53 @@
       const role = document.createElement("span");
       role.textContent = message.role === "user" ? "You" : "Assistant";
       header.append(role);
+      bubble.append(header);
 
-      const content = document.createElement("p");
-      content.className = "message-content";
-      content.textContent = message.content;
-      bubble.append(header, content);
+      const isEditing = state.editingMessageId === message.id;
+      if (isEditing) {
+        const editForm = document.createElement("form");
+        editForm.className = "message-edit-form";
+
+        const editInput = document.createElement("textarea");
+        editInput.className = "message-edit-input";
+        editInput.rows = Math.min(12, Math.max(3, (message.content || "").split("\n").length + 1));
+        editInput.value = message.content || "";
+        editInput.setAttribute("aria-label", "Edit message");
+        editInput.addEventListener("keydown", (event) => {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            cancelEditMessage();
+          }
+        });
+
+        const editActions = document.createElement("div");
+        editActions.className = "message-edit-actions";
+
+        const saveButton = document.createElement("button");
+        saveButton.type = "submit";
+        saveButton.className = "button button-primary save-message-edit-button";
+        saveButton.textContent = "Save";
+
+        const cancelButton = document.createElement("button");
+        cancelButton.type = "button";
+        cancelButton.className = "button button-secondary cancel-message-edit-button";
+        cancelButton.textContent = "Cancel";
+        cancelButton.addEventListener("click", cancelEditMessage);
+
+        editActions.append(saveButton, cancelButton);
+        editForm.append(editInput, editActions);
+        editForm.addEventListener("submit", (event) => {
+          event.preventDefault();
+          saveEditedMessage(message, editInput.value, saveButton, cancelButton);
+        });
+        bubble.append(editForm);
+        activeEditInput = editInput;
+      } else {
+        const content = document.createElement("p");
+        content.className = "message-content";
+        content.textContent = message.content;
+        bubble.append(content);
+      }
 
       if (message.role === "assistant") {
         if (message.image_path) {
@@ -214,15 +260,93 @@
         bubble.append(photoButton);
       }
 
+      const actions = document.createElement("div");
+      actions.className = "message-actions";
+
+      if (!isEditing) {
+        const edit = document.createElement("button");
+        edit.className = "edit-message-button";
+        edit.type = "button";
+        edit.textContent = "Edit";
+        edit.disabled = state.sending;
+        edit.addEventListener("click", () => startEditMessage(message.id));
+        actions.append(edit);
+      }
+
       const rollback = document.createElement("button");
       rollback.className = "rollback-button";
       rollback.type = "button";
       rollback.textContent = "Rollback here";
       rollback.addEventListener("click", () => rollbackTo(message.id));
-      bubble.append(rollback);
+      actions.append(rollback);
+
+      bubble.append(actions);
       elements.transcript.append(bubble);
     }
-    scrollTranscriptToBottom();
+    if (preserveScroll) {
+      elements.transcript.scrollTop = previousScrollTop;
+      lastTranscriptScrollTop = Math.max(0, elements.transcript.scrollTop);
+    } else {
+      scrollTranscriptToBottom();
+    }
+    if (activeEditInput) {
+      activeEditInput.focus();
+      activeEditInput.setSelectionRange(
+        activeEditInput.value.length,
+        activeEditInput.value.length,
+      );
+    }
+  }
+
+  function startEditMessage(messageId) {
+    if (state.sending) {
+      return;
+    }
+    state.editingMessageId = messageId;
+    renderMessages({ preserveScroll: true });
+  }
+
+  function cancelEditMessage() {
+    if (state.editingMessageId === null) {
+      return;
+    }
+    state.editingMessageId = null;
+    renderMessages({ preserveScroll: true });
+  }
+
+  async function saveEditedMessage(message, nextContent, saveButton, cancelButton) {
+    if (!state.story) {
+      return;
+    }
+    if (!nextContent || !nextContent.trim()) {
+      showError("Message content cannot be blank.");
+      return;
+    }
+    saveButton.disabled = true;
+    cancelButton.disabled = true;
+    saveButton.textContent = "Saving...";
+    try {
+      const data = await request(
+        `/api/stories/${state.story.id}/messages/${message.id}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ content: nextContent }),
+        },
+      );
+      state.story = data.story;
+      const index = state.messages.findIndex((item) => item.id === message.id);
+      if (index !== -1) {
+        state.messages[index] = data.message;
+      }
+      state.editingMessageId = null;
+      renderMessages({ preserveScroll: true });
+      await refreshStories();
+    } catch (error) {
+      saveButton.disabled = false;
+      cancelButton.disabled = false;
+      saveButton.textContent = "Save";
+    }
   }
 
   function startImageProgressPolling(message, button) {
@@ -476,6 +600,7 @@
       state.story = data.story;
       state.messages = data.messages;
       state.characters = data.characters || [];
+      state.editingMessageId = null;
       elements.activeStoryTitle.textContent = data.story.title;
       elements.storyDetailsPanel.hidden = true;
       elements.storyDetailsButton.setAttribute("aria-expanded", "false");
@@ -694,6 +819,7 @@
       state.story = null;
       state.messages = [];
       state.characters = [];
+      state.editingMessageId = null;
       elements.storyDetailsPanel.hidden = true;
       elements.storyDetailsButton.setAttribute("aria-expanded", "false");
       resetCharacterForm();
@@ -719,6 +845,7 @@
       });
       state.story = data.story;
       state.messages = data.messages;
+      state.editingMessageId = null;
       elements.activeStoryTitle.textContent = data.story.title;
       renderMessages();
       await refreshStories();
@@ -1161,6 +1288,7 @@
 
     const draft = elements.messageInput.value;
     const content = draft;
+    state.editingMessageId = null;
     state.sending = true;
     setComposerEnabled(true);
 
