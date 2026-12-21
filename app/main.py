@@ -29,6 +29,13 @@ from app.storage import (
 
 APP_NAME = "Jiraiya Sense"
 STATIC_DIR = Path(__file__).parent / "static"
+NARRATOR_RULE = (
+    "There is a player insert character in this story who represents the user. "
+    "Never think, speak, feel, decide, or act on behalf of the user's character. "
+    "Only narrate the world, the environment, and the other characters (NPCs), "
+    "then stop to let the user decide their own character's thoughts, words, and actions."
+)
+VISUAL_STYLES = {"photorealistic", "anime", "digital-art", "oil-painting", "watercolor"}
 
 
 class ChatMessage(BaseModel):
@@ -55,6 +62,13 @@ class CreateStoryRequest(BaseModel):
     visual_style: str | None = None
     model: str | None = None
     characters: list[InitialCharacter] | None = None
+
+
+class SurpriseStoryRequest(BaseModel):
+    concept: str | None = None
+    model: str | None = None
+    visual_style: str | None = None
+    options: dict | None = None
 
 
 class UpdateStoryRequest(BaseModel):
@@ -183,12 +197,11 @@ def create_app(
             sections.append("Characters:\n" + "\n".join(character_lines))
         if story.style.strip():
             sections.append("Visual style: " + story.style.strip())
+        sections.append(NARRATOR_RULE)
 
-        ollama_messages: list[dict[str, str]] = []
-        if sections:
-            ollama_messages.append(
-                {"role": "system", "content": "\n\n".join(sections)}
-            )
+        ollama_messages: list[dict[str, str]] = [
+            {"role": "system", "content": "\n\n".join(sections)}
+        ]
         ollama_messages.extend(
             {"role": message.role, "content": message.content}
             for message in store.list_messages(story.id)
@@ -288,6 +301,148 @@ def create_app(
                     notes=(item.notes or "").strip(),
                 )
         return {"story": _story_json(story)}
+
+    @app.post("/api/stories/surprise", status_code=201)
+    def surprise_story(request: SurpriseStoryRequest | None = None) -> dict:
+        store = app.state.story_store
+        request_model = request.model.strip() if request and request.model else ""
+        settings_model = app.state.settings.ollama_model
+        settings_model = settings_model.strip() if settings_model else ""
+        used_model = request_model or settings_model
+        if not used_model:
+            try:
+                installed_models = app.state.ollama_client.list_models()
+            except OllamaConnectionError as exc:
+                raise HTTPException(status_code=503, detail=str(exc)) from exc
+            except OllamaError as exc:
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
+            used_model = installed_models[0].strip() if installed_models else ""
+        if not used_model:
+            raise HTTPException(
+                status_code=400,
+                detail="No model specified. Set 'model' in the request or OLLAMA_MODEL.",
+            )
+
+        concept = request.concept.strip() if request and request.concept else ""
+        requested_style = (
+            request.visual_style.strip().lower()
+            if request and request.visual_style
+            else ""
+        )
+        options = request.options if request else None
+        if concept:
+            premise_instruction = (
+                f"Build the story around this genre or concept: {concept}"
+            )
+        else:
+            premise_instruction = (
+                "Invent an original genre, setting, and premise yourself from scratch. "
+                "Choose any genre; do not rely on a user concept."
+            )
+        prompt = "\n\n".join(
+            (
+                "Create a complete, playable story. Reply with ONLY a single JSON object "
+                "and nothing else, with these keys: \"title\" (a short, non-empty string), "
+                "\"setup_prompt\" (story setup and narrator instructions as a string), "
+                "\"story_memory\" (concise starting Story Memory as a string), "
+                "\"visual_style\" (one of photorealistic, anime, digital-art, oil-painting, "
+                "watercolor), \"characters\" (an array of objects with string fields "
+                "\"name\", \"notes\", and \"appearance\"; it may be empty), and "
+                "\"opening_message\" (a non-empty narrator opening scene as a string). "
+                "Use valid JSON with double-quoted strings.",
+                premise_instruction,
+                "The story has a player insert character who represents the user. "
+                "The opening_message must set the scene, introduce other characters and "
+                "story hooks without thinking, speaking, feeling, deciding, or acting for "
+                "the user's character. Leave room for the user's first move.\n\n"
+                + NARRATOR_RULE,
+            )
+        )
+        try:
+            reply = app.state.ollama_client.chat(
+                model=used_model,
+                messages=[{"role": "system", "content": prompt}],
+                options=options,
+                format="json",
+            )
+        except OllamaConnectionError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except OllamaError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+        generated = _parse_json_object(reply)
+        title = generated.get("title") if generated else None
+        opening_message = generated.get("opening_message") if generated else None
+        if (
+            not isinstance(title, str)
+            or not title.strip()
+            or not isinstance(opening_message, str)
+            or not opening_message.strip()
+        ):
+            raise HTTPException(
+                status_code=502,
+                detail="The model did not return a usable story. Try Surprise me again.",
+            )
+
+        setup_prompt = generated.get("setup_prompt")
+        if not isinstance(setup_prompt, str):
+            setup_prompt = ""
+        story_memory = generated.get("story_memory")
+        if not isinstance(story_memory, str):
+            story_memory = ""
+        model_style = generated.get("visual_style")
+        model_style = model_style.strip().lower() if isinstance(model_style, str) else ""
+        visual_style = (
+            requested_style
+            if requested_style in VISUAL_STYLES
+            else model_style if model_style in VISUAL_STYLES else "photorealistic"
+        )
+
+        characters = []
+        generated_characters = generated.get("characters")
+        if isinstance(generated_characters, list):
+            for item in generated_characters:
+                if not isinstance(item, dict):
+                    continue
+                name = item.get("name")
+                if not isinstance(name, str) or not name.strip():
+                    continue
+                notes = item.get("notes")
+                appearance = item.get("appearance")
+                characters.append(
+                    {
+                        "name": name.strip(),
+                        "notes": notes.strip() if isinstance(notes, str) else "",
+                        "appearance": (
+                            appearance.strip() if isinstance(appearance, str) else ""
+                        ),
+                    }
+                )
+
+        story = store.create_story(
+            title.strip(),
+            setup_prompt=setup_prompt.strip(),
+            story_memory=story_memory.strip(),
+            style=visual_style,
+            model=used_model,
+        )
+        for character in characters:
+            store.add_character(
+                story.id,
+                character["name"],
+                notes=character["notes"],
+                appearance=character["appearance"],
+            )
+        saved_opening = store.append_message(
+            story.id, "assistant", opening_message.strip()
+        )
+        return {
+            "story": _story_json(story),
+            "characters": [
+                asdict(character) for character in store.list_characters(story.id)
+            ],
+            "opening_message": asdict(saved_opening),
+        }
 
     @app.get("/api/stories/{story_id}")
     def get_story(story_id: int) -> dict:

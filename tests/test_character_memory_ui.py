@@ -416,7 +416,11 @@ class PromptIntegrationTests(CharacterTestCase):
             "Characters:\n"
             "- Eldric: Grizzled innkeeper (Knows every rumor)\n"
             "- Mara: Red-haired scout\n\n"
-            "Visual style: photorealistic",
+            "Visual style: photorealistic\n\n"
+            "There is a player insert character in this story who represents the user. "
+            "Never think, speak, feel, decide, or act on behalf of the user's character. "
+            "Only narrate the world, the environment, and the other characters (NPCs), "
+            "then stop to let the user decide their own character's thoughts, words, and actions.",
         )
 
     def test_updated_character_and_story_memory_appear_in_stream_system_message(
@@ -444,7 +448,11 @@ class PromptIntegrationTests(CharacterTestCase):
             "Story memory:\nIt is midnight and the fire is low.\n\n"
             "Characters:\n"
             "- Eldric: Scarred veteran (Owes a debt)\n\n"
-            "Visual style: photorealistic",
+            "Visual style: photorealistic\n\n"
+            "There is a player insert character in this story who represents the user. "
+            "Never think, speak, feel, decide, or act on behalf of the user's character. "
+            "Only narrate the world, the environment, and the other characters (NPCs), "
+            "then stop to let the user decide their own character's thoughts, words, and actions.",
         )
 
     def test_deleted_character_is_removed_from_next_turn(self) -> None:

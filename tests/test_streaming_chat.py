@@ -524,7 +524,16 @@ class StreamPromptTests(StreamingRouteTestCase):
         self.assertEqual(len(self.fake.stream_calls), 1)
         self.assertEqual(
             self.fake.stream_calls[0]["messages"],
-            [{"role": "user", "content": "Hi"}],
+            [
+                {
+                    "role": "system",
+                    "content": "There is a player insert character in this story who represents the user. "
+                    "Never think, speak, feel, decide, or act on behalf of the user's character. "
+                    "Only narrate the world, the environment, and the other characters (NPCs), "
+                    "then stop to let the user decide their own character's thoughts, words, and actions.",
+                },
+                {"role": "user", "content": "Hi"},
+            ],
         )
 
     def test_system_message_combines_setup_memory_characters_and_style(self) -> None:
@@ -553,7 +562,11 @@ class StreamPromptTests(StreamingRouteTestCase):
             "- Eldric: Grizzled innkeeper (Knows every rumor)\n"
             "- Mara: Red-haired scout\n"
             "- Ghost\n\n"
-            "Visual style: oil-painting",
+            "Visual style: oil-painting\n\n"
+            "There is a player insert character in this story who represents the user. "
+            "Never think, speak, feel, decide, or act on behalf of the user's character. "
+            "Only narrate the world, the environment, and the other characters (NPCs), "
+            "then stop to let the user decide their own character's thoughts, words, and actions.",
         )
         self.assertEqual(messages[-1], {"role": "user", "content": "Who are you?"})
 
@@ -566,6 +579,13 @@ class StreamPromptTests(StreamingRouteTestCase):
         self.assertEqual(
             self.fake.stream_calls[0]["messages"],
             [
+                {
+                    "role": "system",
+                    "content": "There is a player insert character in this story who represents the user. "
+                    "Never think, speak, feel, decide, or act on behalf of the user's character. "
+                    "Only narrate the world, the environment, and the other characters (NPCs), "
+                    "then stop to let the user decide their own character's thoughts, words, and actions.",
+                },
                 {"role": "user", "content": "First"},
                 {"role": "assistant", "content": "Second"},
                 {"role": "user", "content": "Third"},
