@@ -18,10 +18,10 @@
     playerProfileStatus: document.getElementById("player-profile-status"),
     closePlayerProfileButton: document.getElementById("close-player-profile-button"),
     newStoryButton: document.getElementById("new-story-button"),
-    surpriseStoryButton: document.getElementById("surprise-story-button"),
     newStoryForm: document.getElementById("new-story-form"),
     titleInput: document.getElementById("story-title-input"),
     setupInput: document.getElementById("setup-prompt-input"),
+    structureSelect: document.getElementById("story-structure-select"),
     styleSelect: document.getElementById("visual-style-select"),
     surpriseConceptInput: document.getElementById("surprise-concept-input"),
     surpriseConceptButton: document.getElementById("surprise-concept-button"),
@@ -39,6 +39,21 @@
     activeStoryTitle: document.getElementById("active-story-title"),
     storyDetailsButton: document.getElementById("story-details-button"),
     storyDetailsPanel: document.getElementById("story-details-panel"),
+    tabStoryBible: document.getElementById("tab-story-bible"),
+    tabMemoryCast: document.getElementById("tab-memory-cast"),
+    storyBibleSection: document.getElementById("story-bible-section"),
+    memoryCastSection: document.getElementById("memory-cast-section"),
+    storyBibleModeBadge: document.getElementById("story-bible-mode-badge"),
+    storyBibleActList: document.getElementById("story-bible-act-list"),
+    storyBibleForm: document.getElementById("story-bible-form"),
+    storyBiblePremise: document.getElementById("story-bible-premise"),
+    storyBibleStructure: document.getElementById("story-bible-structure"),
+    storyBibleActInputs: document.getElementById("story-bible-act-inputs"),
+    storyBibleRulesList: document.getElementById("story-bible-rules-list"),
+    addWorldRuleButton: document.getElementById("add-world-rule-button"),
+    saveStoryBibleButton: document.getElementById("save-story-bible-button"),
+    generateStoryBibleButton: document.getElementById("generate-story-bible-button"),
+    storyBibleStatus: document.getElementById("story-bible-status"),
     storyMemoryForm: document.getElementById("story-memory-form"),
     editSetupPrompt: document.getElementById("edit-setup-prompt"),
     editStoryMemory: document.getElementById("edit-story-memory"),
@@ -921,6 +936,9 @@
       setup_prompt: elements.setupInput.value,
       visual_style: elements.styleSelect.value,
     };
+    if (elements.structureSelect && elements.structureSelect.value) {
+      body.structure_mode = elements.structureSelect.value;
+    }
     if (elements.modelSelect.value) {
       body.model = elements.modelSelect.value;
     }
@@ -964,25 +982,23 @@
     }
   }
 
-  async function createSurpriseStory(button, withConcept) {
-    const buttons = [elements.surpriseStoryButton, elements.surpriseConceptButton];
+  async function createSurpriseStory(button) {
     const body = {};
     if (state.preferredModel) {
       body.model = state.preferredModel;
     }
-    if (withConcept) {
-      const concept = elements.surpriseConceptInput.value.trim();
-      if (concept) {
-        body.concept = concept;
-      }
-      if (elements.styleSelect.value !== formSessionDefaultStyle) {
-        body.visual_style = elements.styleSelect.value;
-      }
+    const concept = elements.surpriseConceptInput.value.trim();
+    if (concept) {
+      body.concept = concept;
+    }
+    if (elements.styleSelect.value !== formSessionDefaultStyle) {
+      body.visual_style = elements.styleSelect.value;
+    }
+    if (elements.structureSelect && elements.structureSelect.value) {
+      body.structure_mode = elements.structureSelect.value;
     }
 
-    for (const surpriseButton of buttons) {
-      surpriseButton.disabled = true;
-    }
+    button.disabled = true;
     button.textContent = "Dreaming...";
     try {
       const data = await request("/api/stories/surprise", {
@@ -1000,10 +1016,8 @@
     } catch (error) {
       return;
     } finally {
-      elements.surpriseStoryButton.disabled = false;
-      elements.surpriseConceptButton.disabled = false;
-      elements.surpriseStoryButton.textContent = "Surprise me";
-      elements.surpriseConceptButton.textContent = "Generate from concept";
+      button.disabled = false;
+      button.textContent = "Generate from concept";
     }
   }
 
@@ -1402,6 +1416,7 @@
       state.story = data.story;
       state.characters = data.characters;
       elements.editStoryMemory.value = data.story.story_memory || "";
+      renderStoryBible();
       renderCharacters();
       await refreshStories();
       elements.storyMemoryStatus.textContent = "Updated from story";
@@ -1410,6 +1425,291 @@
     } finally {
       elements.autoMemoryButton.disabled = false;
       elements.autoMemoryButton.textContent = "Auto-update from story";
+    }
+  }
+
+  const STORY_STRUCTURE_LABELS = {
+    freeform: "Freeform",
+    three_act: "Three-Act",
+    kishotenketsu: "Kishōtenketsu",
+  };
+
+  const DEFAULT_ACTS_BY_STRUCTURE = {
+    freeform: [],
+    three_act: [
+      { key: "setup", name: "Setup", goal: "Establish the protagonist, world, and central stakes." },
+      { key: "confrontation", name: "Confrontation", goal: "Escalate the central conflict through obstacles and choices." },
+      { key: "resolution", name: "Resolution", goal: "Resolve the conflict and show the consequences." },
+    ],
+    kishotenketsu: [
+      { key: "ki", name: "Ki", goal: "Introduce the setting, characters, and ordinary situation." },
+      { key: "sho", name: "Sho", goal: "Develop the established situation and details." },
+      { key: "ten", name: "Ten", goal: "Introduce a surprising turn that reframes the situation." },
+      { key: "ketsu", name: "Ketsu", goal: "Bring the elements together into a new understanding." },
+    ],
+  };
+
+  function currentStoryBible() {
+    const raw = state.story && state.story.story_bible;
+    if (raw && typeof raw === "object") {
+      return {
+        premise: raw.premise || "",
+        structure_mode: raw.structure_mode || "freeform",
+        acts: Array.isArray(raw.acts) ? raw.acts : [],
+        current_act: raw.current_act || null,
+        world_rules: Array.isArray(raw.world_rules) ? raw.world_rules : [],
+      };
+    }
+    return {
+      premise: "",
+      structure_mode: "freeform",
+      acts: [],
+      current_act: null,
+      world_rules: [],
+    };
+  }
+
+  function setStoryBibleTab(tabName) {
+    if (!elements.storyBibleSection || !elements.memoryCastSection) {
+      return;
+    }
+    const showBible = tabName !== "memory";
+    elements.storyBibleSection.hidden = !showBible;
+    elements.memoryCastSection.hidden = showBible;
+    if (elements.tabStoryBible) {
+      elements.tabStoryBible.classList.toggle("is-active", showBible);
+      elements.tabStoryBible.setAttribute("aria-selected", String(showBible));
+    }
+    if (elements.tabMemoryCast) {
+      elements.tabMemoryCast.classList.toggle("is-active", !showBible);
+      elements.tabMemoryCast.setAttribute("aria-selected", String(!showBible));
+    }
+  }
+
+  function addWorldRuleRow(text = "", hardConstraint = true) {
+    if (!elements.storyBibleRulesList) {
+      return;
+    }
+    const row = document.createElement("div");
+    row.className = "world-rule-row";
+
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "world-rule-text";
+    input.placeholder = "e.g. Magic requires spoken ink, no resurrection...";
+    input.value = text;
+
+    const controls = document.createElement("div");
+    controls.className = "world-rule-controls";
+
+    const hardLabel = document.createElement("label");
+    hardLabel.className = "world-rule-hard-label";
+    const hardCheckbox = document.createElement("input");
+    hardCheckbox.type = "checkbox";
+    hardCheckbox.className = "world-rule-hard";
+    hardCheckbox.checked = Boolean(hardConstraint);
+    const hardText = document.createElement("span");
+    hardText.textContent = "Hard rule";
+    hardLabel.append(hardCheckbox, hardText);
+
+    const removeButton = document.createElement("button");
+    removeButton.type = "button";
+    removeButton.className = "button button-secondary world-rule-remove";
+    removeButton.textContent = "Remove";
+    removeButton.addEventListener("click", () => row.remove());
+
+    controls.append(hardLabel, removeButton);
+    row.append(input, controls);
+    elements.storyBibleRulesList.append(row);
+  }
+
+  function renderStoryBibleActInputs(mode, existingActs) {
+    if (!elements.storyBibleActInputs) {
+      return;
+    }
+    elements.storyBibleActInputs.replaceChildren();
+    if (mode === "freeform") {
+      return;
+    }
+    const acts =
+      Array.isArray(existingActs) && existingActs.length > 0
+        ? existingActs
+        : DEFAULT_ACTS_BY_STRUCTURE[mode] || [];
+    for (const act of acts) {
+      const wrap = document.createElement("div");
+      wrap.className = "story-act-input-row";
+      wrap.dataset.actKey = act.key;
+      wrap.dataset.actName = act.name;
+
+      const label = document.createElement("label");
+      label.textContent = `${act.name} goal`;
+      const textarea = document.createElement("textarea");
+      textarea.className = "story-act-goal-input";
+      textarea.rows = 2;
+      textarea.value = act.goal || "";
+      label.append(textarea);
+      wrap.append(label);
+      elements.storyBibleActInputs.append(wrap);
+    }
+  }
+
+  function renderStoryBible() {
+    if (!elements.storyBibleSection) {
+      return;
+    }
+    const bible = currentStoryBible();
+    if (elements.storyBibleModeBadge) {
+      elements.storyBibleModeBadge.textContent =
+        STORY_STRUCTURE_LABELS[bible.structure_mode] || bible.structure_mode;
+    }
+    if (elements.storyBibleActList) {
+      elements.storyBibleActList.replaceChildren();
+      if (!bible.acts.length) {
+        const empty = document.createElement("li");
+        empty.className = "story-act-empty";
+        empty.textContent = "Freeform story — no act structure set yet.";
+        elements.storyBibleActList.append(empty);
+      } else {
+        for (const act of bible.acts) {
+          const item = document.createElement("li");
+          const isCurrent = act.key === bible.current_act;
+          item.className = isCurrent ? "story-act-item is-current" : "story-act-item";
+
+          const titleRow = document.createElement("div");
+          titleRow.className = "story-act-title-row";
+          const nameEl = document.createElement("strong");
+          nameEl.textContent = act.name;
+          titleRow.append(nameEl);
+          if (isCurrent) {
+            const badge = document.createElement("span");
+            badge.className = "story-act-current-badge";
+            badge.textContent = "Current";
+            titleRow.append(badge);
+          }
+
+          const goalEl = document.createElement("p");
+          goalEl.className = "story-act-goal";
+          goalEl.textContent = act.goal;
+
+          item.append(titleRow, goalEl);
+          elements.storyBibleActList.append(item);
+        }
+      }
+    }
+    if (elements.storyBiblePremise) {
+      elements.storyBiblePremise.value = bible.premise;
+    }
+    if (elements.storyBibleStructure) {
+      elements.storyBibleStructure.value = bible.structure_mode;
+    }
+    renderStoryBibleActInputs(bible.structure_mode, bible.acts);
+    if (elements.storyBibleRulesList) {
+      elements.storyBibleRulesList.replaceChildren();
+      for (const rule of bible.world_rules) {
+        addWorldRuleRow(rule.text || "", rule.hard_constraint !== false);
+      }
+    }
+  }
+
+  async function saveStoryBible(event) {
+    event.preventDefault();
+    if (!state.story) {
+      return;
+    }
+    const mode = elements.storyBibleStructure
+      ? elements.storyBibleStructure.value
+      : "freeform";
+    const acts = [];
+    if (mode !== "freeform" && elements.storyBibleActInputs) {
+      for (const row of elements.storyBibleActInputs.querySelectorAll(
+        ".story-act-input-row",
+      )) {
+        const goal = row.querySelector(".story-act-goal-input")?.value.trim() || "";
+        if (row.dataset.actKey && row.dataset.actName && goal) {
+          acts.push({
+            key: row.dataset.actKey,
+            name: row.dataset.actName,
+            goal,
+          });
+        }
+      }
+    }
+    const worldRules = [];
+    if (elements.storyBibleRulesList) {
+      for (const row of elements.storyBibleRulesList.querySelectorAll(".world-rule-row")) {
+        const text = row.querySelector(".world-rule-text")?.value.trim() || "";
+        if (!text) {
+          continue;
+        }
+        const hard = Boolean(row.querySelector(".world-rule-hard")?.checked);
+        worldRules.push({ text, hard_constraint: hard });
+      }
+    }
+    const payload = {
+      premise: elements.storyBiblePremise ? elements.storyBiblePremise.value : "",
+      structure_mode: mode,
+      world_rules: worldRules,
+    };
+    if (mode !== "freeform" && acts.length > 0) {
+      payload.acts = acts;
+    }
+    try {
+      const data = await request(`/api/stories/${state.story.id}/story-bible`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      state.story = data.story;
+      renderStoryBible();
+      await refreshStories();
+      if (elements.storyBibleStatus) {
+        elements.storyBibleStatus.textContent = "Saved";
+        window.setTimeout(() => {
+          elements.storyBibleStatus.textContent = "";
+        }, 3000);
+      }
+    } catch (error) {
+      return;
+    }
+  }
+
+  async function generateStoryBible() {
+    if (!state.story || !elements.generateStoryBibleButton) {
+      return;
+    }
+    const button = elements.generateStoryBibleButton;
+    button.disabled = true;
+    button.textContent = "Generating...";
+    const body = {};
+    const selectedMode = elements.storyBibleStructure
+      ? elements.storyBibleStructure.value
+      : "";
+    if (selectedMode && selectedMode !== "freeform") {
+      body.structure_mode = selectedMode;
+    }
+    try {
+      const data = await request(
+        `/api/stories/${state.story.id}/story-bible/generate`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        },
+      );
+      state.story = data.story;
+      renderStoryBible();
+      await refreshStories();
+      if (elements.storyBibleStatus) {
+        elements.storyBibleStatus.textContent = "Generated";
+        window.setTimeout(() => {
+          elements.storyBibleStatus.textContent = "";
+        }, 3000);
+      }
+    } catch (error) {
+      return;
+    } finally {
+      button.disabled = false;
+      button.textContent = "Generate Story Bible";
     }
   }
 
@@ -1603,6 +1903,7 @@
           userBubble.remove();
           assistantBubble.remove();
           elements.messageInput.value = "";
+          renderStoryBible();
           renderMessages();
           refreshStories();
         } else if (eventName === "error") {
@@ -1739,11 +2040,8 @@
       elements.titleInput.focus();
     }
   });
-  elements.surpriseStoryButton.addEventListener("click", () => {
-    createSurpriseStory(elements.surpriseStoryButton, false);
-  });
   elements.surpriseConceptButton.addEventListener("click", () => {
-    createSurpriseStory(elements.surpriseConceptButton, true);
+    createSurpriseStory(elements.surpriseConceptButton);
   });
   elements.surpriseConceptInput.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
@@ -1755,6 +2053,31 @@
     resetInitialCharacters();
     elements.newStoryForm.hidden = true;
   });
+  if (elements.tabStoryBible) {
+    elements.tabStoryBible.addEventListener("click", () => setStoryBibleTab("bible"));
+  }
+  if (elements.tabMemoryCast) {
+    elements.tabMemoryCast.addEventListener("click", () => setStoryBibleTab("memory"));
+  }
+  if (elements.storyBibleStructure) {
+    elements.storyBibleStructure.addEventListener("change", () => {
+      const mode = elements.storyBibleStructure.value;
+      const bible = currentStoryBible();
+      renderStoryBibleActInputs(
+        mode,
+        mode === bible.structure_mode ? bible.acts : [],
+      );
+    });
+  }
+  if (elements.addWorldRuleButton) {
+    elements.addWorldRuleButton.addEventListener("click", () => addWorldRuleRow("", true));
+  }
+  if (elements.storyBibleForm) {
+    elements.storyBibleForm.addEventListener("submit", saveStoryBible);
+  }
+  if (elements.generateStoryBibleButton) {
+    elements.generateStoryBibleButton.addEventListener("click", generateStoryBible);
+  }
   elements.storyDetailsButton.addEventListener("click", () => {
     if (!state.story) {
       return;
@@ -1770,6 +2093,10 @@
       elements.editVisualStyle.value =
         state.story.visual_style || "photorealistic";
       elements.storyMemoryStatus.textContent = "";
+      if (elements.storyBibleStatus) {
+        elements.storyBibleStatus.textContent = "";
+      }
+      renderStoryBible();
       renderCharacters();
     }
   });

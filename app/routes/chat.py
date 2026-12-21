@@ -20,6 +20,7 @@ from app.schemas import (
     UpdateMessageRequest,
 )
 from app.storage import MessageNotFoundError, StoryNotFoundError
+from app.story_bible import ACT_CHECK_INTERVAL, maybe_advance_story_act
 
 APP_NAME = "Jiraiya Sense"
 
@@ -118,6 +119,16 @@ def send_story_message(http_request: Request, story_id: int, request: StoryMessa
     user_message = store.append_message(story_id, "user", request.content)
     assistant_message = store.append_message(story_id, "assistant", reply)
     updated_story = store.get_story(story_id)
+    assistant_count = sum(
+        1 for message in store.list_messages(story_id) if message.role == "assistant"
+    )
+    if assistant_count > 0 and assistant_count % ACT_CHECK_INTERVAL == 0:
+        updated_story = maybe_advance_story_act(
+            store,
+            updated_story,
+            http_request.app.state.ollama_client,
+            used_model,
+        )
     return {
         "story": story_json(updated_story),
         "model": used_model,
@@ -180,6 +191,16 @@ def stream_story_message(http_request: Request, story_id: int, request: StoryMes
         user_message = store.append_message(story_id, "user", request.content)
         assistant_message = store.append_message(story_id, "assistant", reply)
         updated_story = store.get_story(story_id)
+        assistant_count = sum(
+            1 for message in store.list_messages(story_id) if message.role == "assistant"
+        )
+        if assistant_count > 0 and assistant_count % ACT_CHECK_INTERVAL == 0:
+            updated_story = maybe_advance_story_act(
+                store,
+                updated_story,
+                http_request.app.state.ollama_client,
+                used_model,
+            )
         yield sse_event(
             "done",
             {

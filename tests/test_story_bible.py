@@ -167,9 +167,11 @@ class StoryBibleApiTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 201, response.text)
         story = response.json()["story"]
-        self.assertEqual(story["story_bible"]["structure_mode"], "freeform")
-        self.assertEqual(story["story_bible"]["acts"], [])
-        self.assertIsNone(story["story_bible"]["current_act"])
+        self.assertNotIn("story_bible", story)
+        bible = self.client.get(f"/api/stories/{story['id']}/story-bible").json()["story_bible"]
+        self.assertEqual(bible["structure_mode"], "freeform")
+        self.assertEqual(bible["acts"], [])
+        self.assertIsNone(bible["current_act"])
 
     def test_manual_story_with_explicit_structure_initializes_acts(self) -> None:
         response = self.client.post(

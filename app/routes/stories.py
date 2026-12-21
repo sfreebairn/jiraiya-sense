@@ -6,6 +6,7 @@ from dataclasses import asdict
 
 from fastapi import APIRouter, HTTPException, Request
 
+from app import story_bible as story_bible_module
 from app.images.vram import release_comfyui_memory_before_chat
 from app.llm.ollama import OllamaConnectionError, OllamaError
 from app.prompts import (
@@ -18,10 +19,23 @@ from app.routes.common import message_json, resolve_model, story_json
 from app.schemas import (
     AutoMemoryRequest,
     CreateStoryRequest,
+    GenerateStoryBibleRequest,
+    StoryBibleUpdateRequest,
     SurpriseStoryRequest,
     UpdateStoryRequest,
 )
 from app.storage import StoryNotFoundError
+from app.story_bible import (
+    STORY_BIBLE_GEN_OPTIONS,
+    NarrativeStructure,
+    StoryAct,
+    StoryBible,
+    WorldRule,
+    build_story_bible_generation_messages,
+    maybe_advance_story_act,
+    normalize_structure_mode,
+    parse_generated_story_bible,
+)
 
 router = APIRouter()
 
@@ -60,6 +74,15 @@ def _maybe_copy_player_character(store, story_id: int) -> None:
 def create_story(http_request: Request, request: CreateStoryRequest) -> dict:
     if not request.title.strip():
         raise HTTPException(status_code=400, detail="title must not be blank")
+    try:
+        structure_mode = normalize_structure_mode(
+            request.structure_mode, default=NarrativeStructure.FREEFORM
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    initial_bible = ""
+    if structure_mode is not NarrativeStructure.FREEFORM:
+        initial_bible = StoryBible(structure_mode=structure_mode).to_json()
     store = http_request.app.state.story_store
     story = store.create_story(
         request.title,
@@ -67,6 +90,7 @@ def create_story(http_request: Request, request: CreateStoryRequest) -> dict:
         story_memory=request.story_memory or "",
         style=request.visual_style or "photorealistic",
         model=request.model or "",
+        story_bible=initial_bible,
     )
     if request.characters:
         for item in request.characters:
@@ -110,8 +134,21 @@ def surprise_story(http_request: Request, request: SurpriseStoryRequest | None =
         if request and request.visual_style
         else ""
     )
+    raw_structure = (
+        request.structure_mode.strip().lower()
+        if request and request.structure_mode
+        else ""
+    )
+    if not raw_structure or raw_structure == "auto":
+        structure_mode = story_bible_module.choose_auto_structure()
+    else:
+        try:
+            structure_mode = normalize_structure_mode(raw_structure)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     options = request.options if request else None
-    prompt = build_surprise_prompt(concept)
+    prompt = build_surprise_prompt(concept, structure_mode=structure_mode)
     release_comfyui_memory_before_chat(http_request.app.state)
     try:
         reply = http_request.app.state.ollama_client.chat(
@@ -174,12 +211,21 @@ def surprise_story(http_request: Request, request: SurpriseStoryRequest | None =
                 }
             )
 
+    raw_bible = generated.get("story_bible")
+    parsed_bible = parse_generated_story_bible(
+        raw_bible,
+        structure_mode=structure_mode,
+        fallback_premise=setup_prompt.strip() if isinstance(raw_bible, dict) else "",
+    )
+    story_bible_json = parsed_bible.to_json()
+
     story = store.create_story(
         title.strip(),
         setup_prompt=setup_prompt.strip(),
         story_memory=story_memory.strip(),
         style=visual_style,
         model=used_model,
+        story_bible=story_bible_json,
     )
     for character in characters:
         store.add_character(
@@ -194,6 +240,7 @@ def surprise_story(http_request: Request, request: SurpriseStoryRequest | None =
     )
     return {
         "story": story_json(story),
+        "story_bible": parsed_bible.to_dict(),
         "characters": [
             asdict(character) for character in store.list_characters(story.id)
         ],
@@ -308,10 +355,14 @@ def auto_memory(
             story_memory=story_memory.strip(),
         )
 
-    characters = data.get("characters")
-    if isinstance(characters, list):
+    raw_characters: list = []
+    if isinstance(data.get("characters"), list):
+        raw_characters.extend(data["characters"])
+    if isinstance(data.get("new_characters"), list):
+        raw_characters.extend(data["new_characters"])
+    if raw_characters:
         known_characters = list(existing_characters)
-        for item in characters:
+        for item in raw_characters:
             if not isinstance(item, dict):
                 continue
             name = item.get("name")
@@ -339,9 +390,9 @@ def auto_memory(
                 new_character = store.add_character(
                     story_id,
                     name=name,
-                    notes=item["notes"] if isinstance(item.get("notes"), str) else "",
+                    notes=item["notes"].strip() if isinstance(item.get("notes"), str) else "",
                     appearance=(
-                        item["appearance"]
+                        item["appearance"].strip()
                         if isinstance(item.get("appearance"), str)
                         else ""
                     ),
@@ -349,10 +400,167 @@ def auto_memory(
                 known_characters.append(new_character)
 
     updated_story = store.get_story(story_id)
+    updated_story = maybe_advance_story_act(
+        store,
+        updated_story,
+        http_request.app.state.ollama_client,
+        used_model,
+    )
     updated_characters = store.list_characters(story_id)
     return {
         "story": story_json(updated_story),
         "characters": [asdict(character) for character in updated_characters],
+        "model": used_model,
+    }
+
+
+@router.get("/api/stories/{story_id}/story-bible")
+def get_story_bible(http_request: Request, story_id: int) -> dict:
+    store = http_request.app.state.story_store
+    try:
+        story = store.get_story(story_id)
+    except StoryNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"story_bible": StoryBible.from_json(story.story_bible).to_dict()}
+
+
+@router.put("/api/stories/{story_id}/story-bible")
+def update_story_bible(
+    http_request: Request,
+    story_id: int,
+    request: StoryBibleUpdateRequest,
+) -> dict:
+    store = http_request.app.state.story_store
+    try:
+        story = store.get_story(story_id)
+    except StoryNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    existing = StoryBible.from_json(story.story_bible)
+    try:
+        mode = (
+            normalize_structure_mode(
+                request.structure_mode, default=NarrativeStructure.FREEFORM
+            )
+            if "structure_mode" in request.model_fields_set
+            else existing.structure_mode
+        )
+        premise = (
+            request.premise or ""
+            if "premise" in request.model_fields_set and request.premise is not None
+            else existing.premise
+        )
+        if "acts" in request.model_fields_set and request.acts is not None:
+            acts = [StoryAct(a.key, a.name, a.goal) for a in request.acts]
+        elif mode == existing.structure_mode:
+            acts = existing.acts
+        else:
+            acts = None
+        if "world_rules" in request.model_fields_set and request.world_rules is not None:
+            rules = [
+                WorldRule(r.text, r.hard_constraint)
+                for r in request.world_rules
+                if r.text.strip()
+            ]
+        else:
+            rules = existing.world_rules
+        current_act = existing.current_act if mode == existing.structure_mode else None
+        updated_bible = StoryBible(
+            premise=premise,
+            structure_mode=mode,
+            acts=acts,
+            current_act=current_act,
+            world_rules=rules,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    updated_story = store.update_story(story_id, story_bible=updated_bible.to_json())
+    return {
+        "story": story_json(updated_story),
+        "story_bible": updated_bible.to_dict(),
+    }
+
+
+@router.post("/api/stories/{story_id}/story-bible/generate")
+def generate_story_bible_route(
+    http_request: Request,
+    story_id: int,
+    request: GenerateStoryBibleRequest | None = None,
+) -> dict:
+    store = http_request.app.state.story_store
+    try:
+        story = store.get_story(story_id)
+        messages = store.list_messages(story_id)
+    except StoryNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    used_model = resolve_model(
+        request.model if request else None,
+        story.model,
+        http_request.app.state.settings.ollama_model,
+    )
+    if not used_model:
+        try:
+            installed_models = http_request.app.state.ollama_client.list_models()
+        except OllamaConnectionError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except OllamaError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        used_model = installed_models[0].strip() if installed_models else ""
+    if not used_model:
+        raise HTTPException(
+            status_code=400,
+            detail="No model specified. Set a model for the story or OLLAMA_MODEL.",
+        )
+
+    raw_structure = (
+        request.structure_mode.strip().lower()
+        if request and request.structure_mode
+        else ""
+    )
+    if not raw_structure or raw_structure == "auto":
+        structure_mode = story_bible_module.choose_auto_structure()
+    else:
+        try:
+            structure_mode = normalize_structure_mode(raw_structure)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    release_comfyui_memory_before_chat(http_request.app.state)
+    prompt_messages = build_story_bible_generation_messages(
+        story, messages, structure_mode
+    )
+    options = dict(STORY_BIBLE_GEN_OPTIONS)
+    if request and isinstance(request.options, dict):
+        options.update(request.options)
+    try:
+        reply = http_request.app.state.ollama_client.chat(
+            model=used_model,
+            messages=prompt_messages,
+            format="json",
+            options=options,
+        )
+    except OllamaConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except OllamaError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    parsed = parse_json_object(reply)
+    if parsed is None:
+        raise HTTPException(
+            status_code=502,
+            detail="The model did not return valid JSON for the Story Bible.",
+        )
+    generated_bible = parse_generated_story_bible(
+        parsed,
+        structure_mode=structure_mode,
+        fallback_premise=story.setup_prompt.strip() or story.title,
+    )
+    updated_story = store.update_story(story_id, story_bible=generated_bible.to_json())
+    return {
+        "story": story_json(updated_story),
+        "story_bible": generated_bible.to_dict(),
         "model": used_model,
     }
 

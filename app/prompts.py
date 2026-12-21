@@ -5,6 +5,12 @@ from __future__ import annotations
 import json
 import re
 
+from app.story_bible import (
+    NarrativeStructure,
+    default_acts,
+    render_story_bible_prompt,
+)
+
 NARRATOR_RULE = (
     "There is a player insert character in this story who represents the user. "
     "Never think, speak, feel, decide, or act on behalf of the user's character. "
@@ -223,6 +229,9 @@ def build_story_messages(
         sections.append(story.setup_prompt.strip())
     if story.story_memory.strip():
         sections.append("Story memory:\n" + story.story_memory.strip())
+    bible_block = render_story_bible_prompt(getattr(story, "story_bible", ""))
+    if bible_block:
+        sections.append(bible_block)
 
     characters = store.list_characters(story.id)
     if characters:
@@ -335,7 +344,11 @@ def build_scene_image_prompt_messages(
     ]
 
 
-def build_surprise_prompt(concept: str) -> str:
+def build_surprise_prompt(
+    concept: str,
+    *,
+    structure_mode: NarrativeStructure | None = None,
+) -> str:
     if concept:
         premise_instruction = (
             f"Build the story around this genre or concept: {concept}"
@@ -344,6 +357,23 @@ def build_surprise_prompt(concept: str) -> str:
         premise_instruction = (
             "Invent an original genre, setting, and premise yourself from scratch. "
             "Choose any genre; do not rely on a user concept."
+        )
+    bible_instruction = ""
+    if structure_mode is not None:
+        if structure_mode is NarrativeStructure.FREEFORM:
+            act_clause = 'an empty array [] for "acts"'
+        else:
+            outline = ", ".join(
+                f'{act.key} ("{act.name}")' for act in default_acts(structure_mode)
+            )
+            act_clause = (
+                f'"acts" (array of objects with string keys "key", "name", and concise "goal" '
+                f"in this exact order: {outline})"
+            )
+        bible_instruction = (
+            ' Also include "story_bible": an object with "premise" (1 concise sentence), '
+            + act_clause
+            + ', and "world_rules" (2-3 concise objects with "text" and boolean "hard_constraint").'
         )
     prompt = "\n\n".join(
         (
@@ -354,8 +384,9 @@ def build_surprise_prompt(concept: str) -> str:
             "\"visual_style\" (one of photorealistic, anime, digital-art, oil-painting, "
             "watercolor), \"characters\" (an array of objects with string fields "
             "\"name\", \"notes\", and \"appearance\"; it may be empty), and "
-            "\"opening_message\" (a non-empty narrator opening scene as a string). "
-            "Use valid JSON with double-quoted strings.",
+            "\"opening_message\" (a non-empty narrator opening scene as a string)."
+            + bible_instruction
+            + " Use valid JSON with double-quoted strings.",
             premise_instruction,
             "The story has a player insert character who represents the user. "
             "The opening_message must set the scene, introduce other characters and "
@@ -377,12 +408,18 @@ def build_auto_memory_messages(
         "from a roleplay conversation.",
         "Keep existing character names exactly as they are. Keep facts "
         "already pinned unless the conversation clearly updates them.",
+        "Scan the entire conversation transcript for EVERY newly named "
+        "character who appeared or was introduced, and add a new object in "
+        '"characters" for each newly introduced named character not already '
+        "listed under Existing characters (fill in notes and appearance from "
+        'the transcript, or "" if not yet described).',
         "Reply with ONLY a single JSON object and nothing else: no "
         "markdown fences, no commentary before or after it.",
         'The JSON object must have exactly two keys: "story_memory" '
         "(a string with the concise updated pinned summary) and "
-        '"characters" (an array of objects, one per character, each with '
-        'the string fields "name", "notes", and "appearance"). Shape: '
+        '"characters" (an array of objects, one per existing OR newly '
+        'introduced named character, each with the string fields "name", '
+        '"notes", and "appearance"). Shape: '
         '{"story_memory":"...","characters":[{"name":"...","notes":"...","appearance":"..."}]}',
         'If there are no characters, use an empty array for "characters". '
         "Every value must be valid JSON with double-quoted strings.",
