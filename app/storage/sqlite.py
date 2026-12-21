@@ -46,6 +46,16 @@ class Character:
 
 
 @dataclass(frozen=True)
+class PlayerProfile:
+    name: str
+    role: str
+    appearance: str
+    notes: str
+    reference_image_path: str | None
+    updated_at: str
+
+
+@dataclass(frozen=True)
 class Message:
     id: int
     story_id: int
@@ -90,6 +100,7 @@ class StoryStore:
                     name TEXT NOT NULL,
                     appearance TEXT NOT NULL DEFAULT '',
                     notes TEXT NOT NULL DEFAULT '',
+                    role TEXT NOT NULL DEFAULT '',
                     reference_image_path TEXT,
                     created_at TEXT NOT NULL
                 );
@@ -103,9 +114,20 @@ class StoryStore:
                     created_at TEXT NOT NULL,
                     image_prompt TEXT
                 );
+
+                CREATE TABLE IF NOT EXISTS player_profile (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    name TEXT NOT NULL DEFAULT '',
+                    role TEXT NOT NULL DEFAULT 'Player',
+                    appearance TEXT NOT NULL DEFAULT '',
+                    notes TEXT NOT NULL DEFAULT '',
+                    reference_image_path TEXT,
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
             self._migrate_messages(connection)
+            self._migrate_characters(connection)
 
     @staticmethod
     def _migrate_messages(connection: sqlite3.Connection) -> None:
@@ -115,6 +137,17 @@ class StoryStore:
         }
         if "image_prompt" not in columns:
             connection.execute("ALTER TABLE messages ADD COLUMN image_prompt TEXT")
+
+    @staticmethod
+    def _migrate_characters(connection: sqlite3.Connection) -> None:
+        """Add internal characters.role column for portrait prompt fallback."""
+        columns = {
+            row["name"] for row in connection.execute("PRAGMA table_info(characters)")
+        }
+        if "role" not in columns:
+            connection.execute(
+                "ALTER TABLE characters ADD COLUMN role TEXT NOT NULL DEFAULT ''"
+            )
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
@@ -263,6 +296,8 @@ class StoryStore:
         appearance: str = "",
         notes: str = "",
         reference_image_path: str | None = None,
+        *,
+        role: str = "",
     ) -> Character:
         if not name.strip():
             raise ValueError("name must not be blank")
@@ -272,15 +307,119 @@ class StoryStore:
             cursor = connection.execute(
                 """
                 INSERT INTO characters (
-                    story_id, name, appearance, notes, reference_image_path, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?)
+                    story_id, name, appearance, notes, role, reference_image_path, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (story_id, name, appearance, notes, reference_image_path, _now()),
+                (story_id, name, appearance, notes, role, reference_image_path, _now()),
             )
             row = connection.execute(
                 "SELECT * FROM characters WHERE id = ?", (cursor.lastrowid,)
             ).fetchone()
             return self._character(row)
+
+    def get_character_role(self, character_id: int) -> str:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT role FROM characters WHERE id = ?",
+                (character_id,),
+            ).fetchone()
+            if row is None:
+                return ""
+            return row["role"] or ""
+
+    def is_image_referenced(self, filename: str) -> bool:
+        with self._connection() as connection:
+            in_characters = connection.execute(
+                "SELECT 1 FROM characters WHERE reference_image_path = ? LIMIT 1",
+                (filename,),
+            ).fetchone()
+            if in_characters is not None:
+                return True
+            in_profile = connection.execute(
+                "SELECT 1 FROM player_profile WHERE reference_image_path = ? LIMIT 1",
+                (filename,),
+            ).fetchone()
+            return in_profile is not None
+
+    @staticmethod
+    def _player_profile(row: sqlite3.Row | None) -> PlayerProfile:
+        if row is None:
+            return PlayerProfile(
+                name="",
+                role="Player",
+                appearance="",
+                notes="",
+                reference_image_path=None,
+                updated_at="",
+            )
+        return PlayerProfile(
+            name=row["name"],
+            role=row["role"] or "Player",
+            appearance=row["appearance"],
+            notes=row["notes"],
+            reference_image_path=row["reference_image_path"],
+            updated_at=row["updated_at"],
+        )
+
+    def get_player_profile(self) -> PlayerProfile:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM player_profile WHERE id = 1"
+            ).fetchone()
+            return self._player_profile(row)
+
+    def save_player_profile(
+        self,
+        *,
+        name: str | Any = _UNSET,
+        role: str | Any = _UNSET,
+        appearance: str | Any = _UNSET,
+        notes: str | Any = _UNSET,
+        reference_image_path: str | None | Any = _UNSET,
+    ) -> PlayerProfile:
+        with self._connection() as connection:
+            current = self._player_profile(
+                connection.execute(
+                    "SELECT * FROM player_profile WHERE id = 1"
+                ).fetchone()
+            )
+            new_name = current.name if name is _UNSET else name.strip()
+            raw_role = current.role if role is _UNSET else role.strip()
+            new_role = raw_role or "Player"
+            new_appearance = (
+                current.appearance if appearance is _UNSET else appearance.strip()
+            )
+            new_notes = current.notes if notes is _UNSET else notes.strip()
+            new_ref = (
+                current.reference_image_path
+                if reference_image_path is _UNSET
+                else reference_image_path
+            )
+            now = _now()
+            connection.execute(
+                """
+                INSERT INTO player_profile (
+                    id, name, role, appearance, notes, reference_image_path, updated_at
+                ) VALUES (1, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    role = excluded.role,
+                    appearance = excluded.appearance,
+                    notes = excluded.notes,
+                    reference_image_path = excluded.reference_image_path,
+                    updated_at = excluded.updated_at
+                """,
+                (new_name, new_role, new_appearance, new_notes, new_ref, now),
+            )
+            row = connection.execute(
+                "SELECT * FROM player_profile WHERE id = 1"
+            ).fetchone()
+            return self._player_profile(row)
+
+    def set_player_profile_portrait(
+        self, reference_image_path: str | None
+    ) -> PlayerProfile:
+        return self.save_player_profile(reference_image_path=reference_image_path)
 
     def list_characters(self, story_id: int) -> list[Character]:
         with self._connection() as connection:

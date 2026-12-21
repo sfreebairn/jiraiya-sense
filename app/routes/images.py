@@ -19,6 +19,7 @@ from app.prompts import (
     finalize_scene_prompt,
     multi_person_negative_prompt,
     parse_image_prompt_response,
+    scene_cast_characters,
     scene_person_count,
 )
 from app.routes.common import message_json, resolve_model
@@ -242,7 +243,8 @@ def generate_message_image(
 
         def run_comfyui() -> bytes:
             progress.set_stage(progress_token, "rendering", total_steps=steps)
-            generate_image = app.state.comfyui_client.generate_image
+            client = app.state.comfyui_client
+            generate_image = client.generate_image
             generate_options = {
                 "checkpoint": checkpoint,
                 "width": width,
@@ -256,6 +258,46 @@ def generate_message_image(
                 generate_options["progress_callback"] = (
                     lambda step, total: progress.set_render_step(progress_token, step, total)
                 )
+
+            if _supports_keyword(generate_image, "reference_images"):
+                ip_adapter_available = getattr(client, "ip_adapter_available", None)
+                upload_image = getattr(client, "upload_image", None)
+                if callable(ip_adapter_available) and callable(upload_image):
+                    scene_characters = scene_cast_characters(
+                        characters, target_message, recent_messages
+                    )
+                    image_root = Path(app.state.settings.images_dir).resolve()
+                    portrait_paths: list[Path] = []
+                    for character in scene_characters:
+                        ref = getattr(character, "reference_image_path", None)
+                        if not ref or not IMAGE_FILENAME.fullmatch(ref):
+                            continue
+                        candidate = (image_root / ref).resolve()
+                        if candidate.is_relative_to(image_root) and candidate.is_file():
+                            portrait_paths.append(candidate)
+                    if portrait_paths:
+                        available = False
+                        try:
+                            available = bool(ip_adapter_available())
+                        except Exception as exc:
+                            logger.warning(
+                                "IP-Adapter availability check failed; falling back to text-only generation: %s",
+                                exc,
+                            )
+                        if available:
+                            uploaded_refs: list[str] = []
+                            try:
+                                for portrait_path in portrait_paths:
+                                    uploaded_refs.append(upload_image(portrait_path))
+                            except Exception as exc:
+                                logger.warning(
+                                    "Portrait upload for IP-Adapter failed; falling back to text-only generation: %s",
+                                    exc,
+                                )
+                                uploaded_refs = []
+                            if uploaded_refs:
+                                generate_options["reference_images"] = uploaded_refs
+
             return generate_image(positive_prompt, negative_prompt, **generate_options)
 
         progress.set_stage(progress_token, "unloading")

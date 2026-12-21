@@ -3,6 +3,20 @@
 (() => {
   const elements = {
     storyList: document.getElementById("story-list"),
+    playerProfileButton: document.getElementById("player-profile-button"),
+    playerProfilePanel: document.getElementById("player-profile-panel"),
+    playerProfilePortrait: document.getElementById("player-profile-portrait"),
+    playerGeneratePortraitButton: document.getElementById("player-generate-portrait-button"),
+    playerUploadPortraitButton: document.getElementById("player-upload-portrait-button"),
+    playerPortraitFileInput: document.getElementById("player-portrait-file-input"),
+    playerRemovePortraitButton: document.getElementById("player-remove-portrait-button"),
+    playerProfileForm: document.getElementById("player-profile-form"),
+    playerNameInput: document.getElementById("player-name-input"),
+    playerRoleInput: document.getElementById("player-role-input"),
+    playerAppearanceInput: document.getElementById("player-appearance-input"),
+    playerNotesInput: document.getElementById("player-notes-input"),
+    playerProfileStatus: document.getElementById("player-profile-status"),
+    closePlayerProfileButton: document.getElementById("close-player-profile-button"),
     newStoryButton: document.getElementById("new-story-button"),
     surpriseStoryButton: document.getElementById("surprise-story-button"),
     newStoryForm: document.getElementById("new-story-form"),
@@ -60,6 +74,7 @@
     generatingImage: false,
     imagePrompts: {},
     preferredModel: "",
+    playerProfile: null,
   };
 
   let lastTranscriptScrollTop = 0;
@@ -613,6 +628,187 @@
     elements.cancelCharacterButton.hidden = true;
   }
 
+  function portraitUrl(referencePath) {
+    if (!referencePath) {
+      return "";
+    }
+    return referencePath.startsWith("/")
+      ? referencePath
+      : `/api/images/${encodeURIComponent(referencePath)}`;
+  }
+
+  function openLightbox(src, prompt) {
+    elements.lightboxImage.src = src;
+    showLightboxCaption(prompt || "");
+    elements.imageLightbox.hidden = false;
+  }
+
+  async function generateCharacterPortrait(character, button) {
+    if (!state.story) {
+      return;
+    }
+    button.disabled = true;
+    const originalLabel = button.textContent;
+    button.textContent = "Generating...";
+    try {
+      await request(
+        `/api/stories/${state.story.id}/characters/${character.id}/portrait`,
+        { method: "POST" },
+      );
+      await refreshCharacters();
+    } catch (error) {
+      return;
+    } finally {
+      button.disabled = false;
+      button.textContent = originalLabel;
+    }
+  }
+
+  async function uploadCharacterPortrait(character, file, button) {
+    if (!state.story || !file) {
+      return;
+    }
+    button.disabled = true;
+    const originalLabel = button.textContent;
+    button.textContent = "Uploading...";
+    try {
+      await request(
+        `/api/stories/${state.story.id}/characters/${character.id}/portrait/upload`,
+        {
+          method: "POST",
+          headers: { "Content-Type": file.type || "application/octet-stream" },
+          body: file,
+        },
+      );
+      await refreshCharacters();
+    } catch (error) {
+      return;
+    } finally {
+      button.disabled = false;
+      button.textContent = originalLabel;
+    }
+  }
+
+  async function removeCharacterPortrait(character) {
+    if (!state.story) {
+      return;
+    }
+    try {
+      await request(
+        `/api/stories/${state.story.id}/characters/${character.id}/portrait`,
+        { method: "DELETE" },
+      );
+      await refreshCharacters();
+    } catch (error) {
+      return;
+    }
+  }
+
+  function renderPlayerProfile(profile) {
+    state.playerProfile = profile || null;
+    if (!elements.playerProfilePanel || !profile) {
+      return;
+    }
+    elements.playerNameInput.value = profile.name || "";
+    elements.playerRoleInput.value = profile.role || "Player";
+    elements.playerAppearanceInput.value = profile.appearance || "";
+    elements.playerNotesInput.value = profile.notes || "";
+    const url = portraitUrl(profile.reference_image_path);
+    if (url) {
+      elements.playerProfilePortrait.src = url;
+      elements.playerProfilePortrait.hidden = false;
+      elements.playerRemovePortraitButton.hidden = false;
+    } else {
+      elements.playerProfilePortrait.src = "";
+      elements.playerProfilePortrait.hidden = true;
+      elements.playerRemovePortraitButton.hidden = true;
+    }
+  }
+
+  async function loadPlayerProfile() {
+    try {
+      const data = await request("/api/player-profile");
+      renderPlayerProfile(data.player_profile);
+    } catch (error) {
+      return;
+    }
+  }
+
+  async function savePlayerProfile(event) {
+    event.preventDefault();
+    try {
+      const data = await request("/api/player-profile", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: elements.playerNameInput.value,
+          role: elements.playerRoleInput.value,
+          appearance: elements.playerAppearanceInput.value,
+          notes: elements.playerNotesInput.value,
+        }),
+      });
+      renderPlayerProfile(data.player_profile);
+      elements.playerProfileStatus.textContent = "Saved";
+      window.setTimeout(() => {
+        elements.playerProfileStatus.textContent = "";
+      }, 3000);
+    } catch (error) {
+      return;
+    }
+  }
+
+  async function generatePlayerPortrait() {
+    const button = elements.playerGeneratePortraitButton;
+    button.disabled = true;
+    const originalLabel = button.textContent;
+    button.textContent = "Generating...";
+    try {
+      const data = await request("/api/player-profile/portrait", {
+        method: "POST",
+      });
+      renderPlayerProfile(data.player_profile);
+    } catch (error) {
+      return;
+    } finally {
+      button.disabled = false;
+      button.textContent = originalLabel;
+    }
+  }
+
+  async function uploadPlayerPortrait(file) {
+    if (!file) {
+      return;
+    }
+    const button = elements.playerUploadPortraitButton;
+    button.disabled = true;
+    const originalLabel = button.textContent;
+    button.textContent = "Uploading...";
+    try {
+      const data = await request("/api/player-profile/portrait/upload", {
+        method: "POST",
+        headers: { "Content-Type": file.type || "application/octet-stream" },
+        body: file,
+      });
+      renderPlayerProfile(data.player_profile);
+    } catch (error) {
+      return;
+    } finally {
+      button.disabled = false;
+      button.textContent = originalLabel;
+    }
+  }
+
+  async function removePlayerPortrait() {
+    try {
+      const data = await request("/api/player-profile/portrait", {
+        method: "DELETE",
+      });
+      renderPlayerProfile(data.player_profile);
+    } catch (error) {
+      return;
+    }
+  }
+
   function renderCharacters() {
     elements.characterList.replaceChildren();
     if (state.characters.length === 0) {
@@ -630,6 +826,58 @@
       const name = document.createElement("h4");
       name.textContent = character.name;
       item.append(name);
+
+      const portraitRow = document.createElement("div");
+      portraitRow.className = "character-portrait-row";
+      const url = portraitUrl(character.reference_image_path);
+      if (url) {
+        const portrait = document.createElement("img");
+        portrait.className = "character-portrait";
+        portrait.src = url;
+        portrait.alt = `${character.name} portrait`;
+        portrait.loading = "lazy";
+        portrait.addEventListener("click", () => openLightbox(url, ""));
+        portraitRow.append(portrait);
+      }
+
+      const portraitActions = document.createElement("div");
+      portraitActions.className = "character-portrait-actions";
+      const generatePortraitButton = document.createElement("button");
+      generatePortraitButton.className = "button button-secondary character-generate-portrait-button";
+      generatePortraitButton.type = "button";
+      generatePortraitButton.textContent = "Generate portrait";
+      generatePortraitButton.addEventListener("click", () =>
+        generateCharacterPortrait(character, generatePortraitButton),
+      );
+      const uploadPortraitButton = document.createElement("button");
+      uploadPortraitButton.className = "button button-secondary character-upload-portrait-button";
+      uploadPortraitButton.type = "button";
+      uploadPortraitButton.textContent = "Upload photo";
+      const fileInput = document.createElement("input");
+      fileInput.type = "file";
+      fileInput.accept = "image/png,image/jpeg,image/webp";
+      fileInput.hidden = true;
+      fileInput.addEventListener("change", () => {
+        const file = fileInput.files && fileInput.files[0];
+        fileInput.value = "";
+        if (file) {
+          uploadCharacterPortrait(character, file, uploadPortraitButton);
+        }
+      });
+      uploadPortraitButton.addEventListener("click", () => fileInput.click());
+      portraitActions.append(generatePortraitButton, uploadPortraitButton, fileInput);
+      if (url) {
+        const removePortraitButton = document.createElement("button");
+        removePortraitButton.className = "button button-danger character-remove-portrait-button";
+        removePortraitButton.type = "button";
+        removePortraitButton.textContent = "Remove";
+        removePortraitButton.addEventListener("click", () =>
+          removeCharacterPortrait(character),
+        );
+        portraitActions.append(removePortraitButton);
+      }
+      portraitRow.append(portraitActions);
+      item.append(portraitRow);
 
       if (character.appearance) {
         const appearance = document.createElement("p");
@@ -995,6 +1243,55 @@
       elements.statusDot.className = "status-dot bad";
       elements.statusText.textContent = "Server unreachable";
     }
+  }
+
+  if (elements.playerProfileButton && elements.playerProfilePanel) {
+    elements.playerProfileButton.addEventListener("click", () => {
+      const opening = elements.playerProfilePanel.hidden;
+      elements.playerProfilePanel.hidden = !opening;
+      elements.playerProfileButton.setAttribute("aria-expanded", String(opening));
+      if (opening) {
+        setChatHeadingHidden(false);
+        elements.playerProfileStatus.textContent = "";
+        loadPlayerProfile();
+      }
+    });
+  }
+  if (elements.closePlayerProfileButton && elements.playerProfilePanel) {
+    elements.closePlayerProfileButton.addEventListener("click", () => {
+      elements.playerProfilePanel.hidden = true;
+      elements.playerProfileButton.setAttribute("aria-expanded", "false");
+    });
+  }
+  if (elements.playerProfileForm) {
+    elements.playerProfileForm.addEventListener("submit", savePlayerProfile);
+  }
+  if (elements.playerGeneratePortraitButton) {
+    elements.playerGeneratePortraitButton.addEventListener("click", generatePlayerPortrait);
+  }
+  if (elements.playerUploadPortraitButton && elements.playerPortraitFileInput) {
+    elements.playerUploadPortraitButton.addEventListener("click", () =>
+      elements.playerPortraitFileInput.click(),
+    );
+    elements.playerPortraitFileInput.addEventListener("change", () => {
+      const file =
+        elements.playerPortraitFileInput.files &&
+        elements.playerPortraitFileInput.files[0];
+      elements.playerPortraitFileInput.value = "";
+      if (file) {
+        uploadPlayerPortrait(file);
+      }
+    });
+  }
+  if (elements.playerRemovePortraitButton) {
+    elements.playerRemovePortraitButton.addEventListener("click", removePlayerPortrait);
+  }
+  if (elements.playerProfilePortrait) {
+    elements.playerProfilePortrait.addEventListener("click", () => {
+      if (elements.playerProfilePortrait.src) {
+        openLightbox(elements.playerProfilePortrait.src, "");
+      }
+    });
   }
 
   elements.newStoryButton.addEventListener("click", () => {

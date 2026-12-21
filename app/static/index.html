@@ -29,10 +29,39 @@
         <div class="sidebar-heading">
           <h2>Stories</h2>
           <div class="sidebar-actions">
+            <button class="button button-secondary" id="player-profile-button" type="button"
+                    aria-controls="player-profile-panel" aria-expanded="false">Player Profile</button>
             <button class="button button-secondary surprise-button" id="surprise-story-button" type="button">Surprise me</button>
             <button class="button button-primary" id="new-story-button" type="button">New story</button>
           </div>
         </div>
+        <section class="player-profile-panel" id="player-profile-panel" aria-label="Player Profile" hidden>
+          <h3>Player Profile</h3>
+          <div class="character-portrait-row">
+            <img class="character-portrait player-profile-portrait" id="player-profile-portrait" src="" alt="Player portrait" hidden>
+            <div class="character-portrait-actions">
+              <button class="button button-secondary" id="player-generate-portrait-button" type="button">Generate portrait</button>
+              <button class="button button-secondary" id="player-upload-portrait-button" type="button">Upload photo</button>
+              <input id="player-portrait-file-input" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+              <button class="button button-danger" id="player-remove-portrait-button" type="button" hidden>Remove</button>
+            </div>
+          </div>
+          <form class="player-profile-form" id="player-profile-form">
+            <label for="player-name-input">Name</label>
+            <input id="player-name-input" name="name" type="text" maxlength="200" placeholder="Your character name">
+            <label for="player-role-input">Role</label>
+            <input id="player-role-input" name="role" type="text" maxlength="200" placeholder="Player">
+            <label for="player-appearance-input">Appearance (for photos)</label>
+            <textarea id="player-appearance-input" name="appearance" rows="2" placeholder="Physical traits: hair, eyes, build, outfit"></textarea>
+            <label for="player-notes-input">Notes</label>
+            <textarea id="player-notes-input" name="notes" rows="2" placeholder="Personality, background, preferences"></textarea>
+            <div class="form-actions">
+              <button class="button button-primary" id="save-player-profile-button" type="submit">Save</button>
+              <button class="button button-secondary" id="close-player-profile-button" type="button">Close</button>
+              <span class="story-memory-status" id="player-profile-status" aria-live="polite"></span>
+            </div>
+          </form>
+        </section>
         <ul class="story-list" id="story-list" aria-label="Your stories"></ul>
 
         <form class="new-story-form" id="new-story-form" hidden>
