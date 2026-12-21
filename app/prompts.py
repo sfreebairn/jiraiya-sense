@@ -211,7 +211,13 @@ def parse_image_prompt_response(text: str) -> dict | None:
     return result
 
 
-def build_story_messages(store, story, content: str) -> list[dict[str, str]]:
+def build_story_messages(
+    store,
+    story,
+    content: str,
+    *,
+    before_message_id: int | None = None,
+) -> list[dict[str, str]]:
     sections: list[str] = []
     if story.setup_prompt.strip():
         sections.append(story.setup_prompt.strip())
@@ -236,9 +242,12 @@ def build_story_messages(store, story, content: str) -> list[dict[str, str]]:
     ollama_messages: list[dict[str, str]] = [
         {"role": "system", "content": "\n\n".join(sections)}
     ]
+    history = store.list_messages(story.id)
+    if before_message_id is not None:
+        history = [message for message in history if message.id < before_message_id]
     ollama_messages.extend(
         {"role": message.role, "content": message.content}
-        for message in store.list_messages(story.id)
+        for message in history
     )
     ollama_messages.append({"role": "user", "content": content})
     return ollama_messages

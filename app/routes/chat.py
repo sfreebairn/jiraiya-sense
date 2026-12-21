@@ -13,7 +13,12 @@ from app.images.vram import release_comfyui_memory_before_chat
 from app.llm.ollama import OllamaConnectionError, OllamaError
 from app.prompts import build_story_messages
 from app.routes.common import message_json, resolve_model, story_json
-from app.schemas import ChatRequest, RollbackRequest, StoryMessageRequest
+from app.schemas import (
+    ChatRequest,
+    RollbackRequest,
+    StoryMessageRequest,
+    UpdateMessageRequest,
+)
 from app.storage import MessageNotFoundError, StoryNotFoundError
 
 APP_NAME = "Jiraiya Sense"
@@ -182,6 +187,133 @@ def stream_story_message(http_request: Request, story_id: int, request: StoryMes
                 "model": used_model,
                 "user_message": message_json(user_message),
                 "assistant_message": message_json(assistant_message),
+            },
+        )
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.patch("/api/stories/{story_id}/messages/{message_id}")
+def update_story_message(
+    http_request: Request,
+    story_id: int,
+    message_id: int,
+    request: UpdateMessageRequest,
+) -> dict:
+    if not request.content.strip():
+        raise HTTPException(status_code=400, detail="content must not be blank")
+    store = http_request.app.state.story_store
+    try:
+        updated_message = store.update_message(story_id, message_id, request.content)
+        updated_story = store.get_story(story_id)
+    except StoryNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except MessageNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {
+        "story": story_json(updated_story),
+        "message": message_json(updated_message),
+    }
+
+
+@router.post("/api/stories/{story_id}/messages/{message_id}/edit/stream")
+def edit_and_resubmit_story_message(
+    http_request: Request,
+    story_id: int,
+    message_id: int,
+    request: StoryMessageRequest,
+):
+    store = http_request.app.state.story_store
+    try:
+        story = store.get_story(story_id)
+        messages = store.list_messages(story_id)
+    except StoryNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    target = next((message for message in messages if message.id == message_id), None)
+    if target is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Message {message_id} not found in story {story_id}",
+        )
+    if target.role != "user":
+        raise HTTPException(
+            status_code=400,
+            detail="Only user messages can be rolled back and resubmitted.",
+        )
+    if not request.content.strip():
+        raise HTTPException(status_code=400, detail="content must not be blank")
+
+    used_model = resolve_model(
+        request.model,
+        story.model,
+        http_request.app.state.settings.ollama_model,
+    )
+    if not used_model:
+        raise HTTPException(
+            status_code=400,
+            detail="No model specified. Set a model for the story or OLLAMA_MODEL.",
+        )
+
+    ollama_messages = build_story_messages(
+        store,
+        story,
+        request.content,
+        before_message_id=message_id,
+    )
+    release_comfyui_memory_before_chat(http_request.app.state)
+
+    def sse_event(name: str, data: dict) -> str:
+        return f"event: {name}\ndata: {json.dumps(data)}\n\n"
+
+    def generate():
+        chunks: list[str] = []
+        try:
+            for chunk in http_request.app.state.ollama_client.chat_stream(
+                model=used_model,
+                messages=ollama_messages,
+                options=request.options,
+            ):
+                if chunk:
+                    chunks.append(chunk)
+                    yield sse_event("delta", {"content": chunk})
+        except OllamaError as exc:
+            yield sse_event("error", {"detail": str(exc)})
+            return
+
+        reply = "".join(chunks)
+        if not reply.strip():
+            yield sse_event(
+                "error",
+                {"detail": "Ollama returned an empty reply."},
+            )
+            return
+
+        try:
+            user_message, assistant_message = store.edit_message_and_append_reply(
+                story_id,
+                message_id,
+                request.content,
+                reply,
+            )
+            updated_story = store.get_story(story_id)
+            updated_messages = store.list_messages(story_id)
+        except (StoryNotFoundError, MessageNotFoundError) as exc:
+            yield sse_event("error", {"detail": str(exc)})
+            return
+
+        yield sse_event(
+            "done",
+            {
+                "story": story_json(updated_story),
+                "model": used_model,
+                "user_message": message_json(user_message),
+                "assistant_message": message_json(assistant_message),
+                "messages": [message_json(m) for m in updated_messages],
             },
         )
 

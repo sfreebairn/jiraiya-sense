@@ -530,6 +530,85 @@ class StoryStore:
             ).fetchall()
             return [self._message(row) for row in rows]
 
+    def update_message(
+        self,
+        story_id: int,
+        message_id: int,
+        content: str,
+    ) -> Message:
+        """Update the text content of an existing message in a story."""
+        if not content.strip():
+            raise ValueError("content must not be blank")
+
+        with self._connection() as connection:
+            self._require_story(connection, story_id)
+            cursor = connection.execute(
+                "UPDATE messages SET content = ? WHERE story_id = ? AND id = ?",
+                (content, story_id, message_id),
+            )
+            if cursor.rowcount == 0:
+                raise MessageNotFoundError(
+                    f"Message {message_id} not found in story {story_id}"
+                )
+            connection.execute(
+                "UPDATE stories SET updated_at = ? WHERE id = ?",
+                (_now(), story_id),
+            )
+            row = connection.execute(
+                "SELECT * FROM messages WHERE story_id = ? AND id = ?",
+                (story_id, message_id),
+            ).fetchone()
+            return self._message(row)
+
+    def edit_message_and_append_reply(
+        self,
+        story_id: int,
+        message_id: int,
+        content: str,
+        reply: str,
+    ) -> tuple[Message, Message]:
+        """Atomically edit a message, roll back later messages, and append a reply."""
+        if not content.strip():
+            raise ValueError("content must not be blank")
+        if not reply.strip():
+            raise ValueError("reply must not be blank")
+
+        now = _now()
+        with self._connection() as connection:
+            self._require_story(connection, story_id)
+            cursor = connection.execute(
+                "UPDATE messages SET content = ? WHERE story_id = ? AND id = ?",
+                (content, story_id, message_id),
+            )
+            if cursor.rowcount == 0:
+                raise MessageNotFoundError(
+                    f"Message {message_id} not found in story {story_id}"
+                )
+            connection.execute(
+                "DELETE FROM messages WHERE story_id = ? AND id > ?",
+                (story_id, message_id),
+            )
+            reply_cursor = connection.execute(
+                """
+                INSERT INTO messages (story_id, role, content, image_path, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (story_id, "assistant", reply, None, _now()),
+            )
+            connection.execute(
+                "UPDATE stories SET updated_at = ? WHERE id = ?",
+                (now, story_id),
+            )
+            user_row = connection.execute(
+                "SELECT * FROM messages WHERE story_id = ? AND id = ?",
+                (story_id, message_id),
+            ).fetchone()
+            reply_row = connection.execute(
+                "SELECT * FROM messages WHERE id = ?",
+                (reply_cursor.lastrowid,),
+            ).fetchone()
+            return self._message(user_row), self._message(reply_row)
+
     def set_message_image(
         self,
         story_id: int,
