@@ -101,6 +101,22 @@ All settings are optional environment variables:
 | `IMAGE_BACKEND_URL` | `http://127.0.0.1:8188` | Local ComfyUI / Forge server |
 | `DATA_DIR` | `data` | Local stories and generated images |
 
+## Story Bible
+
+Generate a Story Bible from a premise with `POST /api/story-bible/generate`.
+The request accepts `premise`, optional `model`, `structure_mode`
+(`three_act` by default or `kishotenketsu`), and optional `characters` and
+`memories`. The response is a serializable Story Bible containing act goals,
+the current act, world rules, characters, and memories. Store it with the
+story. To switch a saved Story Bible and reset to that structure's default
+acts, use `StoryBible.from_dict(data).set_structure_mode("kishotenketsu")`,
+then serialize it with `.to_dict()`.
+
+Pass the saved object as `story_bible` in `POST /api/chat` to include its
+current act goal, player-agency guidance, hooks, world rules, characters, and
+memories in the model context. Hard world rules are treated as constraints
+that take precedence over improvisation.
+
 ## Roadmap
 
 See [ROADMAP.md](ROADMAP.md).

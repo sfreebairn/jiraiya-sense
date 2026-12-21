@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import uvicorn
 from fastapi import FastAPI, HTTPException
@@ -15,6 +16,12 @@ from app.llm.ollama import (
     OllamaClient,
     OllamaConnectionError,
     OllamaError,
+)
+from app.story_bible import (
+    NarrativeStructure,
+    StoryBible,
+    build_story_bible_context,
+    generate_story_bible,
 )
 
 APP_NAME = "Jiraiya Sense"
@@ -30,6 +37,15 @@ class ChatRequest(BaseModel):
     messages: list[ChatMessage] = Field(min_length=1)
     model: str | None = None
     options: dict | None = None
+    story_bible: dict[str, Any] | None = None
+
+
+class StoryBibleGenerateRequest(BaseModel):
+    premise: str = Field(min_length=1)
+    model: str | None = None
+    structure_mode: NarrativeStructure = NarrativeStructure.THREE_ACT
+    characters: list[dict[str, Any]] = Field(default_factory=list)
+    memories: list[str] = Field(default_factory=list)
 
 
 def create_app(
@@ -77,6 +93,14 @@ def create_app(
             {"role": message.role, "content": message.content}
             for message in request.messages
         ]
+        if request.story_bible is not None:
+            try:
+                context = build_story_bible_context(
+                    StoryBible.from_dict(request.story_bible)
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            messages.insert(0, {"role": "system", "content": context})
 
         try:
             reply = app.state.ollama_client.chat(
@@ -88,6 +112,36 @@ def create_app(
         except OllamaConnectionError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         except OllamaError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.post("/api/story-bible/generate")
+    def story_bible_generate(request: StoryBibleGenerateRequest) -> dict:
+        if not request.premise.strip():
+            raise HTTPException(status_code=422, detail="premise must not be blank")
+        request_model = request.model.strip() if request.model else ""
+        settings_model = app.state.settings.ollama_model
+        settings_model = settings_model.strip() if settings_model else ""
+        used_model = request_model or settings_model
+        if not used_model:
+            raise HTTPException(
+                status_code=400,
+                detail="No model specified. Set 'model' in the request or OLLAMA_MODEL.",
+            )
+        try:
+            bible = generate_story_bible(
+                premise=request.premise,
+                model=used_model,
+                ollama_client=app.state.ollama_client,
+                structure_mode=request.structure_mode,
+                characters=request.characters,
+                memories=request.memories,
+            )
+            return bible.to_dict()
+        except OllamaConnectionError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except OllamaError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        except ValueError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     @app.get("/", response_class=HTMLResponse)
