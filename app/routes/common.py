@@ -1,0 +1,44 @@
+"""Shared helpers for the Jiraiya Sense API routes."""
+
+from __future__ import annotations
+
+from dataclasses import asdict
+
+from fastapi import HTTPException
+
+from app.storage import StoryNotFoundError
+
+__all__ = [
+    "story_json",
+    "resolve_model",
+    "require_character_in_story",
+]
+
+
+def story_json(story) -> dict:
+    data = asdict(story)
+    data["visual_style"] = data.pop("style")
+    return data
+
+
+def resolve_model(*candidates: str | None) -> str:
+    """Return the first non-blank model name, stripped, or an empty string."""
+    for candidate in candidates:
+        model = candidate.strip() if candidate else ""
+        if model:
+            return model
+    return ""
+
+
+def require_character_in_story(store, story_id: int, character_id: int):
+    try:
+        characters = store.list_characters(story_id)
+    except StoryNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    for character in characters:
+        if character.id == character_id:
+            return character
+    raise HTTPException(
+        status_code=404,
+        detail=f"Character {character_id} not found in story {story_id}",
+    )
