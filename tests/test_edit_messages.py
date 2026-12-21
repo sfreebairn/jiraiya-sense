@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,16 +10,37 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from app.config import Settings
+from app.llm.ollama import OllamaError
 from app.main import create_app
 from app.storage import MessageNotFoundError, StoryNotFoundError, StoryStore
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
+def parse_sse(text: str) -> list[tuple[str, dict]]:
+    events: list[tuple[str, dict]] = []
+    for block in text.replace("\r\n", "\n").split("\n\n"):
+        if not block.strip():
+            continue
+        name = ""
+        data_lines: list[str] = []
+        for line in block.split("\n"):
+            if line.starts_with("event:") if hasattr(line, "starts_with") else line.startswith("event:"):
+                name = line[len("event:") :].strip()
+            elif line.startswith("data:"):
+                data_lines.append(line[len("data:") :].lstrip())
+        if name and data_lines:
+            events.append((name, json.loads("\n".join(data_lines))))
+    return events
+
+
 class FakeOllamaClient:
-    def __init__(self, reply: str = "Noted.") -> None:
+    def __init__(self, reply: str = "Noted.", chunks: list[str] | None = None) -> None:
         self.reply = reply
+        self.chunks = list(chunks) if chunks is not None else ["Fresh ", "narrator ", "reply."]
+        self.stream_error: Exception | None = None
         self.chat_calls: list[dict] = []
+        self.stream_calls: list[dict] = []
 
     def list_models(self) -> list[str]:
         return ["test-model"]
@@ -26,6 +48,13 @@ class FakeOllamaClient:
     def chat(self, model: str, messages: list[dict], options=None, format=None) -> str:
         self.chat_calls.append({"model": model, "messages": list(messages)})
         return self.reply
+
+    def chat_stream(self, model: str, messages: list[dict], options=None):
+        self.stream_calls.append({"model": model, "messages": list(messages)})
+        if self.stream_error is not None:
+            raise self.stream_error
+        for chunk in self.chunks:
+            yield chunk
 
 
 class MessageEditStorageTests(unittest.TestCase):
@@ -68,6 +97,30 @@ class MessageEditStorageTests(unittest.TestCase):
         other = self.store.create_story("Other Story")
         with self.assertRaises(MessageNotFoundError):
             self.store.update_message(other.id, self.msg.id, "Cross-story edit")
+
+    def test_edit_message_and_append_reply_rolls_back_later_messages(self) -> None:
+        u1 = self.store.append_message(self.story.id, "user", "First move.")
+        self.store.append_message(self.story.id, "assistant", "Old reply 1.")
+        self.store.append_message(self.story.id, "user", "Second move.")
+        self.store.append_message(self.story.id, "assistant", "Old reply 2.")
+
+        edited, reply = self.store.edit_message_and_append_reply(
+            self.story.id, u1.id, "Better first move.", "New reply 1."
+        )
+        self.assertEqual(edited.id, u1.id)
+        self.assertEqual(edited.content, "Better first move.")
+        self.assertEqual(reply.role, "assistant")
+        self.assertEqual(reply.content, "New reply 1.")
+
+        remaining = self.store.list_messages(self.story.id)
+        self.assertEqual(
+            [(m.role, m.content) for m in remaining],
+            [
+                ("assistant", "Original reply."),
+                ("user", "Better first move."),
+                ("assistant", "New reply 1."),
+            ],
+        )
 
 
 class MessageEditApiTests(unittest.TestCase):
@@ -157,6 +210,64 @@ class MessageEditApiTests(unittest.TestCase):
             404,
         )
 
+    def test_edit_stream_rolls_back_and_resubmits_user_message(self) -> None:
+        # Add a later turn that must be rolled back and excluded from the LLM prompt.
+        self.store.append_message(self.story.id, "user", "Later turn to drop.")
+        self.store.append_message(self.story.id, "assistant", "Later reply to drop.")
+
+        response = self.client.post(
+            f"/api/stories/{self.story.id}/messages/{self.user_msg.id}/edit/stream",
+            json={"content": "I climb the lighthouse stairs."},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        events = parse_sse(response.text)
+        deltas = [data["content"] for name, data in events if name == "delta"]
+        self.assertEqual("".join(deltas), "Fresh narrator reply.")
+        done_events = [data for name, data in events if name == "done"]
+        self.assertEqual(len(done_events), 1)
+        done = done_events[0]
+        self.assertEqual(done["user_message"]["content"], "I climb the lighthouse stairs.")
+        self.assertEqual(done["assistant_message"]["content"], "Fresh narrator reply.")
+        self.assertEqual(
+            [(m["role"], m["content"]) for m in done["messages"]],
+            [
+                ("user", "I climb the lighthouse stairs."),
+                ("assistant", "Fresh narrator reply."),
+            ],
+        )
+
+        # Prompt sent to Ollama must NOT include rolled-back messages.
+        sent = self.ollama.stream_calls[-1]["messages"]
+        sent_text = "\n".join(m["content"] for m in sent)
+        self.assertIn("I climb the lighthouse stairs.", sent_text)
+        self.assertNotIn("I walk to the pier.", sent_text)
+        self.assertNotIn("Fog hangs over the water.", sent_text)
+        self.assertNotIn("Later turn to drop.", sent_text)
+
+    def test_edit_stream_rejects_assistant_message_and_preserves_db_on_error(self) -> None:
+        # Assistant message cannot be resubmitted via /edit/stream.
+        bad = self.client.post(
+            f"/api/stories/{self.story.id}/messages/{self.assistant_msg.id}/edit/stream",
+            json={"content": "New narrator text."},
+        )
+        self.assertEqual(bad.status_code, 400)
+
+        # Ollama error must emit an SSE error event and leave all messages intact.
+        self.ollama.stream_error = OllamaError("model crashed")
+        err_resp = self.client.post(
+            f"/api/stories/{self.story.id}/messages/{self.user_msg.id}/edit/stream",
+            json={"content": "Try something else."},
+        )
+        self.assertEqual(err_resp.status_code, 200)
+        events = parse_sse(err_resp.text)
+        self.assertEqual(events[-1][0], "error")
+        self.assertIn("model crashed", events[-1][1]["detail"])
+        persisted = self.store.list_messages(self.story.id)
+        self.assertEqual(
+            [m.content for m in persisted],
+            ["I walk to the pier.", "Fog hangs over the water."],
+        )
+
 
 class MessageEditFrontendTests(unittest.TestCase):
     def test_frontend_hooks_and_styles(self) -> None:
@@ -166,6 +277,8 @@ class MessageEditFrontendTests(unittest.TestCase):
         self.assertIn("message-edit-form", js)
         self.assertIn("message-edit-input", js)
         self.assertIn('method: "PATCH"', js)
+        self.assertIn("/edit/stream", js)
+        self.assertIn("Save & resubmit", js)
         self.assertNotIn("innerHTML", js)
         self.assertIn(".edit-message-button", css)
         self.assertIn(".message-edit-form", css)

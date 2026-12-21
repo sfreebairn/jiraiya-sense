@@ -200,7 +200,8 @@
         const saveButton = document.createElement("button");
         saveButton.type = "submit";
         saveButton.className = "button button-primary save-message-edit-button";
-        saveButton.textContent = "Save";
+        saveButton.textContent =
+          message.role === "user" ? "Save & resubmit" : "Save";
 
         const cancelButton = document.createElement("button");
         cancelButton.type = "button";
@@ -315,11 +316,15 @@
   }
 
   async function saveEditedMessage(message, nextContent, saveButton, cancelButton) {
-    if (!state.story) {
+    if (!state.story || state.sending) {
       return;
     }
     if (!nextContent || !nextContent.trim()) {
       showError("Message content cannot be blank.");
+      return;
+    }
+    if (message.role === "user") {
+      await resubmitEditedUserMessage(message, nextContent);
       return;
     }
     saveButton.disabled = true;
@@ -346,6 +351,191 @@
       saveButton.disabled = false;
       cancelButton.disabled = false;
       saveButton.textContent = "Save";
+    }
+  }
+
+  async function resubmitEditedUserMessage(message, nextContent) {
+    const previousMessages = state.messages.slice();
+    const targetIndex = previousMessages.findIndex((item) => item.id === message.id);
+    if (targetIndex === -1) {
+      return;
+    }
+
+    state.sending = true;
+    state.editingMessageId = null;
+    setComposerEnabled(true);
+    clearError();
+
+    // Show messages strictly before the edited turn, followed by the edited
+    // user bubble and a live streaming assistant bubble.
+    state.messages = previousMessages.slice(0, targetIndex);
+    renderMessages();
+
+    const userBubble = document.createElement("article");
+    userBubble.className = "message user";
+    const userHeader = document.createElement("div");
+    userHeader.className = "message-header";
+    const userRole = document.createElement("span");
+    userRole.textContent = "You";
+    userHeader.append(userRole);
+    const userContent = document.createElement("p");
+    userContent.className = "message-content";
+    userContent.textContent = nextContent;
+    userBubble.append(userHeader, userContent);
+
+    const assistantBubble = document.createElement("article");
+    assistantBubble.className = "message assistant";
+    const assistantHeader = document.createElement("div");
+    assistantHeader.className = "message-header";
+    const assistantRole = document.createElement("span");
+    assistantRole.textContent = "Assistant";
+    assistantHeader.append(assistantRole);
+    const assistantContent = document.createElement("p");
+    assistantContent.className = "message-content";
+    assistantContent.textContent = "Writing...";
+    assistantBubble.append(assistantHeader, assistantContent);
+
+    elements.transcript.append(userBubble, assistantBubble);
+    scrollTranscriptToBottom();
+
+    const restorePrevious = (detail) => {
+      state.messages = previousMessages;
+      renderMessages({ preserveScroll: true });
+      if (detail) {
+        showError(detail);
+      }
+    };
+
+    try {
+      let response;
+      try {
+        response = await fetch(
+          `/api/stories/${state.story.id}/messages/${message.id}/edit/stream`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ content: nextContent }),
+          },
+        );
+      } catch (error) {
+        restorePrevious(
+          "Unable to reach the server. Check your connection and try again.",
+        );
+        return;
+      }
+
+      if (!response.ok) {
+        let data = {};
+        try {
+          data = await response.json();
+        } catch (error) {
+          data = {};
+        }
+        const detail =
+          typeof data.detail === "string" ? data.detail : "Request failed.";
+        restorePrevious(detail);
+        return;
+      }
+
+      if (!response.body || typeof response.body.getReader !== "function") {
+        throw new Error("This browser cannot read streaming responses.");
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let firstDelta = true;
+      let terminal = false;
+
+      function handleEvent(block) {
+        const normalized = block.replace(/\r\n/g, "\n");
+        let eventName = "";
+        const dataLines = [];
+        for (const line of normalized.split("\n")) {
+          if (line.startsWith("event:")) {
+            eventName = line.slice("event:".length).trim();
+          } else if (line.startsWith("data:")) {
+            dataLines.push(line.slice("data:".length).replace(/^ /, ""));
+          }
+        }
+        if (!eventName || dataLines.length === 0) {
+          return;
+        }
+
+        let data;
+        try {
+          data = JSON.parse(dataLines.join("\n"));
+        } catch (error) {
+          terminal = true;
+          restorePrevious("Received an invalid reply from the server.");
+          return;
+        }
+
+        if (eventName === "delta") {
+          if (typeof data.content === "string" && data.content) {
+            if (firstDelta) {
+              assistantContent.textContent = data.content;
+              firstDelta = false;
+            } else {
+              assistantContent.textContent += data.content;
+            }
+            scrollTranscriptToBottom();
+          }
+        } else if (eventName === "done") {
+          terminal = true;
+          state.story = data.story;
+          state.messages = Array.isArray(data.messages)
+            ? data.messages
+            : previousMessages
+                .slice(0, targetIndex)
+                .concat([data.user_message, data.assistant_message]);
+          renderMessages();
+          refreshStories();
+        } else if (eventName === "error") {
+          terminal = true;
+          const detail =
+            typeof data.detail === "string"
+              ? data.detail
+              : "The reply could not be completed.";
+          restorePrevious(detail);
+        }
+      }
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) {
+          break;
+        }
+        buffer += decoder.decode(value, { stream: true });
+        buffer = buffer.replace(/\r\n/g, "\n");
+
+        let separatorIndex = buffer.indexOf("\n\n");
+        while (separatorIndex !== -1) {
+          const block = buffer.slice(0, separatorIndex);
+          buffer = buffer.slice(separatorIndex + 2);
+          handleEvent(block);
+          separatorIndex = buffer.indexOf("\n\n");
+        }
+      }
+
+      buffer += decoder.decode();
+      buffer = buffer.replace(/\r\n/g, "\n");
+      if (buffer.trim()) {
+        handleEvent(buffer);
+      }
+
+      if (!terminal) {
+        restorePrevious("The reply ended without a complete response.");
+      }
+    } catch (error) {
+      restorePrevious(
+        typeof error.message === "string" && error.message
+          ? error.message
+          : "Unable to stream a reply. Please try again.",
+      );
+    } finally {
+      state.sending = false;
+      setComposerEnabled(Boolean(state.story));
     }
   }
 
