@@ -14,6 +14,12 @@
   --assistant-bubble: #211e2c;
 }
 
+@supports (height: 100dvh) {
+  :root {
+    --app-height: 100dvh;
+  }
+}
+
 * {
   box-sizing: border-box;
 }
@@ -66,8 +72,7 @@ select:focus-visible {
 .app-shell {
   display: flex;
   height: var(--app-height);
-  min-height: 100vh;
-  min-height: 100dvh;
+  max-height: var(--app-height);
   overflow: hidden;
   flex-direction: column;
 }
@@ -126,6 +131,7 @@ select:focus-visible {
   min-height: 0;
   flex: 1;
   flex-direction: column;
+  overflow: hidden;
 }
 
 .story-sidebar {
@@ -337,6 +343,7 @@ select:focus-visible {
   min-height: 0;
   flex: 1;
   flex-direction: column;
+  overflow: hidden;
 }
 
 .empty-state {
@@ -374,14 +381,35 @@ select:focus-visible {
   min-height: 0;
   flex: 1;
   flex-direction: column;
+  overflow: hidden;
 }
 
 .chat-heading {
+  position: sticky;
+  top: 0;
+  z-index: 20;
   flex: 0 0 auto;
   min-height: 60px;
+  max-height: 140px;
+  overflow: hidden;
   padding: 0.5rem 1rem;
   border-bottom: 1px solid var(--border);
   background: #191722;
+  transition:
+    max-height 0.18s ease,
+    padding 0.18s ease,
+    opacity 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.chat-heading.is-hidden {
+  max-height: 0;
+  min-height: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+  border-bottom-color: transparent;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .chat-actions {
@@ -635,7 +663,7 @@ select:focus-visible {
 
   .chat-panel,
   .chat-view {
-    min-height: calc(100vh - 72px);
+    min-height: 0;
   }
 
   .chat-transcript {

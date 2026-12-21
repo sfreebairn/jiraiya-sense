@@ -17,6 +17,7 @@
     deleteStoryButton: document.getElementById("delete-story-button"),
     emptyState: document.getElementById("empty-state"),
     chatView: document.getElementById("chat-view"),
+    chatHeading: document.querySelector(".chat-heading"),
     activeStoryTitle: document.getElementById("active-story-title"),
     storyDetailsButton: document.getElementById("story-details-button"),
     storyDetailsPanel: document.getElementById("story-details-panel"),
@@ -51,6 +52,8 @@
     sending: false,
     preferredModel: "",
   };
+
+  let lastTranscriptScrollTop = 0;
 
   function showError(message) {
     elements.errorBanner.textContent = message;
@@ -152,7 +155,7 @@
       bubble.append(rollback);
       elements.transcript.append(bubble);
     }
-    elements.transcript.scrollTop = elements.transcript.scrollHeight;
+    scrollTranscriptToBottom();
   }
 
   async function openStory(storyId) {
@@ -171,6 +174,7 @@
       setComposerEnabled(true);
       renderMessages();
       renderStoryList();
+      revealChatHeading();
     } catch (error) {
       return;
     }
@@ -597,7 +601,7 @@
     assistantBubble.append(assistantHeader, assistantContent);
 
     elements.transcript.append(userBubble, assistantBubble);
-    elements.transcript.scrollTop = elements.transcript.scrollHeight;
+    scrollTranscriptToBottom();
     elements.messageInput.value = "";
     clearError();
 
@@ -676,7 +680,7 @@
             } else {
               assistantContent.textContent += data.content;
             }
-            elements.transcript.scrollTop = elements.transcript.scrollHeight;
+            scrollTranscriptToBottom();
           }
         } else if (eventName === "done") {
           terminal = true;
@@ -803,6 +807,52 @@
   elements.deleteStoryButton.addEventListener("click", deleteStory);
   elements.composerForm.addEventListener("submit", sendMessage);
 
+  function setChatHeadingHidden(hidden) {
+    if (!elements.chatHeading) {
+      return;
+    }
+    if (!elements.storyDetailsPanel.hidden) {
+      hidden = false;
+    }
+    elements.chatHeading.classList.toggle("is-hidden", hidden);
+  }
+
+  function scrollTranscriptToBottom() {
+    // Jump instantly: the CSS smooth scroll would animate downward and
+    // look like the user scrolling down, hiding the Memory & Cast bar.
+    const previousBehavior = elements.transcript.style.scrollBehavior;
+    elements.transcript.style.scrollBehavior = "auto";
+    elements.transcript.scrollTop = elements.transcript.scrollHeight;
+    elements.transcript.style.scrollBehavior = previousBehavior;
+    lastTranscriptScrollTop = Math.max(0, elements.transcript.scrollTop);
+  }
+
+  function revealChatHeading() {
+    setChatHeadingHidden(false);
+    lastTranscriptScrollTop = Math.max(0, elements.transcript.scrollTop);
+  }
+
+  elements.transcript.addEventListener(
+    "scroll",
+    () => {
+      const currentTop = Math.max(0, elements.transcript.scrollTop);
+      const delta = currentTop - lastTranscriptScrollTop;
+      if (!elements.storyDetailsPanel.hidden || currentTop <= 12) {
+        setChatHeadingHidden(false);
+      } else if (delta > 6 && currentTop > 48) {
+        setChatHeadingHidden(true);
+      } else if (delta < -6) {
+        setChatHeadingHidden(false);
+      }
+      lastTranscriptScrollTop = currentTop;
+    },
+    { passive: true },
+  );
+
+  elements.storyDetailsButton.addEventListener("click", () => {
+    revealChatHeading();
+  });
+
   function updateAppHeight() {
     const height = window.visualViewport
       ? window.visualViewport.height
@@ -824,7 +874,7 @@
     window.setTimeout(() => {
       updateAppHeight();
       elements.composerForm.scrollIntoView({ block: "end" });
-      elements.transcript.scrollTop = elements.transcript.scrollHeight;
+      scrollTranscriptToBottom();
     }, 300);
   });
 
@@ -834,3 +884,4 @@
   loadModels();
   updateServerStatus();
 })();
+

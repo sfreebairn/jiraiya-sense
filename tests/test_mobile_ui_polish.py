@@ -718,6 +718,141 @@ class PinnedHeaderCssTests(MobilePolishTestCase):
 
 
 # ---------------------------------------------------------------------------
+# Requirement 5 (follow-up): hide on scroll down, reveal on scroll up
+# ---------------------------------------------------------------------------
+
+
+class ScrollRevealHeaderCssTests(MobilePolishTestCase):
+    def media_declarations(self, selector: str, media_fragment: str) -> dict[str, str]:
+        merged: dict[str, str] = {}
+        for media, sel, decls in self.css_rules():
+            if media is not None and media_fragment in media and sel == selector:
+                merged.update(decls)
+        return merged
+
+    def test_app_height_supports_dvh(self) -> None:
+        css = self.css()
+        self.assertRegex(css, r"--app-height\s*:\s*100vh")
+        self.assertRegex(
+            css,
+            r"@supports\s*\(\s*height\s*:\s*100dvh\s*\)\s*\{\s*:root\s*\{[^}]*--app-height\s*:\s*100dvh",
+        )
+
+    def test_shell_has_no_conflicting_min_height(self) -> None:
+        shell = declarations_for(self.css_rules(), ".app-shell")
+        self.assertEqual(shell.get("height"), "var(--app-height)")
+        self.assertEqual(shell.get("max-height"), "var(--app-height)")
+        self.assertNotIn("min-height", shell)
+        self.assertEqual(shell.get("overflow"), "hidden")
+
+    def test_flex_chain_clips_overflow(self) -> None:
+        rules = self.css_rules()
+        for selector in (".app-layout", ".chat-panel", ".chat-view"):
+            with self.subTest(selector=selector):
+                self.assertEqual(declarations_for(rules, selector).get("overflow"), "hidden")
+
+    def test_desktop_media_keeps_min_height_zero(self) -> None:
+        for selector in (".chat-panel", ".chat-view"):
+            with self.subTest(selector=selector):
+                decls = self.media_declarations(selector, "min-width: 800px")
+                self.assertNotEqual(
+                    decls.get("min-height"),
+                    "calc(100vh - 72px)",
+                    f"{selector} must not override min-height: 0 on desktop",
+                )
+                if "min-height" in decls:
+                    self.assertEqual(decls["min-height"], "0")
+        self.assertNotIn("calc(100vh - 72px)", self.css())
+
+    def test_chat_heading_is_sticky_and_animatable(self) -> None:
+        heading = declarations_for(self.css_rules(), ".chat-heading")
+        self.assertEqual(heading.get("position"), "sticky")
+        self.assertEqual(heading.get("top"), "0")
+        self.assertIn("z-index", heading)
+        self.assertIn("max-height", heading)
+        self.assertEqual(heading.get("overflow"), "hidden")
+        self.assertIn("max-height", heading.get("transition", ""))
+
+    def test_chat_heading_hidden_rule_collapses(self) -> None:
+        hidden = declarations_for(self.css_rules(), ".chat-heading.is-hidden")
+        self.assertTrue(hidden, ".chat-heading.is-hidden rule is missing")
+        self.assertEqual(hidden.get("max-height"), "0")
+        self.assertEqual(hidden.get("min-height"), "0")
+        self.assertEqual(hidden.get("opacity"), "0")
+        self.assertEqual(hidden.get("pointer-events"), "none")
+
+
+class ScrollRevealHeaderJsTests(MobilePolishTestCase):
+    def scroll_handler(self) -> str:
+        js = self.js()
+        match = re.search(
+            r"elements\.transcript\.addEventListener\(\s*['\"]scroll['\"]",
+            js,
+        )
+        self.assertIsNotNone(match, "app.js must listen to scroll on elements.transcript")
+        return js[match.start() : match.start() + 900]
+
+    def test_js_references_chat_heading(self) -> None:
+        self.assertRegex(
+            self.js(),
+            r"chatHeading\s*:\s*document\.querySelector\(\s*['\"]\.chat-heading['\"]",
+        )
+
+    def test_js_listens_to_transcript_scroll_passively(self) -> None:
+        handler = self.scroll_handler()
+        self.assertRegex(handler, r"passive\s*:\s*true")
+        self.assertIn("lastTranscriptScrollTop", self.js())
+
+    def test_js_toggles_is_hidden_by_scroll_direction(self) -> None:
+        handler = self.scroll_handler()
+        self.assertIn("is-hidden", self.js())
+        self.assertRegex(self.js(), r"classList\.toggle\(\s*['\"]is-hidden['\"]")
+        self.assertRegex(handler, r"delta\s*>\s*\d+", "scroll down should hide")
+        self.assertRegex(handler, r"delta\s*<\s*-\d+", "scroll up should reveal")
+        self.assertIn("setChatHeadingHidden(true)", handler)
+        self.assertIn("setChatHeadingHidden(false)", handler)
+
+    def test_js_keeps_header_visible_when_details_panel_open(self) -> None:
+        js = self.js()
+        setter = re.search(r"function setChatHeadingHidden\([^)]*\)\s*\{", js)
+        self.assertIsNotNone(setter, "setChatHeadingHidden helper is missing")
+        body = js[setter.end() : setter.end() + 400]
+        self.assertIn("elements.storyDetailsPanel.hidden", body)
+        self.assertIn("elements.storyDetailsPanel.hidden", self.scroll_handler())
+
+    def test_js_reveals_header_on_details_button_click(self) -> None:
+        js = self.js()
+        clicks = [
+            m.start()
+            for m in re.finditer(
+                r"elements\.storyDetailsButton\.addEventListener\(\s*['\"]click['\"]",
+                js,
+            )
+        ]
+        self.assertTrue(clicks)
+        self.assertTrue(
+            any(
+                "revealChatHeading" in js[start : start + 1200]
+                or "setChatHeadingHidden(false)" in js[start : start + 1200]
+                for start in clicks
+            ),
+            "clicking Memory & Cast should reveal the header",
+        )
+
+    def test_js_reveals_header_when_opening_story(self) -> None:
+        js = self.js()
+        start = js.index("async function openStory(")
+        body = js[start : js.index("async function", start + 10)]
+        self.assertTrue(
+            "revealChatHeading()" in body or "setChatHeadingHidden(false)" in body,
+            "opening a story should show the header",
+        )
+
+    def test_js_has_no_inner_html(self) -> None:
+        self.assertNotIn("innerHTML", self.js())
+
+
+# ---------------------------------------------------------------------------
 # Regression guards
 # ---------------------------------------------------------------------------
 

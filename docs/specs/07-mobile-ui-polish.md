@@ -12,10 +12,11 @@ Five real-device mobile UX fixes caught while testing on Sean's phone:
 3. **Clearer character field labels** ("Personality & role",
    "Appearance (for photos)").
 4. **Mobile keyboard covering the message box on the first tap.**
-5. **Pinned chat header and Memory & Cast access**, so the Memory & Cast
-   button is reachable without scrolling back to the top of the
-   conversation ("I have to scroll up to the top of the conversation to
-   access the memory functions.").
+5. **Reveal-on-scroll-up chat header and Memory & Cast access**: the
+   Memory & Cast bar hides while scrolling down / reading and comes back
+   quickly when scrolling up, so it is reachable without scrolling back to
+   the top of the conversation ("I have to scroll up to the top of the
+   conversation to access the memory functions.").
 
 Everything stays local on the PC (SQLite + local Ollama); no new
 third-party dependencies, and no external scripts, fonts, or CDNs.
@@ -272,44 +273,93 @@ Keep \`width=device-width\` and \`viewport-fit=cover\`.
   (\`elements.transcript.scrollTop = elements.transcript.scrollHeight\`).
   This makes the very first tap keep the message box above the keyboard.
 
-## 7. Requirement 5: pinned chat header and Memory & Cast access
+## 7. Requirement 5: reveal-on-scroll-up chat header and Memory & Cast access
 
 Problem: on a phone, a long conversation makes the whole page scroll, so
 the chat heading with the **Memory & Cast** button scrolls out of view and
 Sean has to scroll back to the top of the conversation to open it.
 
-Required layout (\`app/static/styles.css\`, plus markup only if needed):
+After testing `a5c4dd5` on the phone, Sean clarified what he wants:
+**the Memory & Cast bar should hide out of the way while scrolling down /
+reading, and come back quickly the instant he starts scrolling up** (like a
+mobile browser address bar).
 
-1. **Lock the app to the viewport**: \`html, body\` and \`.app-shell\` get
-   \`height: var(--app-height)\` (with \`100vh\` / \`100dvh\` fallbacks) and
-   \`overflow: hidden\`, so the document itself never scrolls.
-2. **Flex chain can shrink**: \`.app-layout\`, \`.chat-panel\`, and
-   \`.chat-view\` get \`min-height: 0\` (and \`.app-layout\` fills the
-   remaining height, e.g. \`min-height: 0\` instead of relying on content
-   height). On phones the stories sidebar may scroll on its own
-   (\`overflow-y: auto\`) and should not push the chat off-screen (e.g.
-   \`max-height\` on \`.story-sidebar\` for narrow screens).
-3. **Only the messages scroll**: \`.chat-transcript\` keeps
-   \`flex: 1; overflow-y: auto\` and adds \`min-height: 0\`.
-4. **Pinned header**: \`.chat-heading\` (which contains
-   \`#story-details-button\`, **Memory & Cast**) stays at the top of the
-   chat: \`flex-shrink: 0\` (or \`flex: 0 0 auto\`), optionally also
-   \`position: sticky; top: 0\`.
-5. **Memory & Cast panel right under the header**: \`#story-details-panel\`
-   stays between \`.chat-heading\` and \`#chat-transcript\` in the DOM (as
-   today), with \`flex-shrink: 0\` and its own \`max-height\` (already
-   \`min(52vh, 32rem)\`; a \`dvh\`/\`--app-height\` based value is fine) and
-   \`overflow-y: auto\`, so a long panel scrolls inside itself instead of
+Required layout (`app/static/styles.css`, plus markup only if needed):
+
+1. **Lock the app to the viewport**: `html, body` and `.app-shell` get
+   `height: var(--app-height)` (with `100vh` / `100dvh` fallbacks; keep
+   `--app-height: 100vh` in `:root` and use
+   `@supports (height: 100dvh) { :root { --app-height: 100dvh; } }`) and
+   `overflow: hidden`, so the document itself never scrolls.
+   `.app-shell` uses `height: var(--app-height); max-height: var(--app-height);`
+   and must **not** set `min-height: 100vh` / `min-height: 100dvh`, which
+   would override the height and let the page grow.
+2. **Flex chain can shrink and clip**: `.app-layout`, `.chat-panel`, and
+   `.chat-view` get `min-height: 0` **and** `overflow: hidden`, so scrolling
+   is locked to `.chat-transcript`. In `@media (min-width: 800px)`,
+   `.chat-panel, .chat-view` must keep `min-height: 0` (not
+   `calc(100vh - 72px)`). On phones the stories sidebar may scroll on its own
+   (`overflow-y: auto`) and should not push the chat off-screen (e.g.
+   `max-height` on `.story-sidebar` for narrow screens).
+3. **Only the messages scroll**: `.chat-transcript` keeps
+   `flex: 1; overflow-y: auto` and adds `min-height: 0`.
+4. **Header that hides on scroll down and reveals on scroll up**:
+   `.chat-heading` (which contains `#story-details-button`,
+   **Memory & Cast**) stays at the top of the chat: `flex-shrink: 0` (or
+   `flex: 0 0 auto`) and `position: sticky; top: 0; z-index: 20;`, with
+   `max-height: 140px; overflow: hidden;` and a short transition on
+   `max-height`, `padding`, `opacity`, and `border-color`. The collapsed
+   state is the class `is-hidden`:
+
+   ```css
+   .chat-heading.is-hidden {
+     max-height: 0;
+     min-height: 0;
+     padding-top: 0;
+     padding-bottom: 0;
+     border-bottom-color: transparent;
+     opacity: 0;
+     pointer-events: none;
+   }
+   ```
+
+5. **Memory & Cast panel right under the header**: `#story-details-panel`
+   stays between `.chat-heading` and `#chat-transcript` in the DOM (as
+   today), with `flex-shrink: 0` and its own `max-height` (already
+   `min(52vh, 32rem)`; a `dvh`/`--app-height` based value is fine) and
+   `overflow-y: auto`, so a long panel scrolls inside itself instead of
    pushing the chat off-screen.
-6. **Pinned composer**: \`.composer\` stays at the bottom of \`.chat-view\`
-   (\`flex-shrink: 0\` / \`flex: 0 0 auto\`; \`position: sticky; bottom: 0\`
+6. **Pinned composer**: `.composer` stays at the bottom of `.chat-view`
+   (`flex-shrink: 0` / `flex: 0 0 auto`; `position: sticky; bottom: 0`
    may stay).
 
-Result: opening **Memory & Cast** from anywhere in the conversation shows
-the panel directly below the pinned header without scrolling the
-conversation.
+Required behavior (`app/static/app.js`):
 
-Desktop (\`@media (min-width: 800px)\`) must keep working: sidebar on the
+- Keep a reference `chatHeading: document.querySelector(".chat-heading")`
+  in `elements`.
+- Listen to `scroll` on `elements.transcript` with `{ passive: true }` and
+  remember `lastTranscriptScrollTop`:
+  - `currentTop = Math.max(0, elements.transcript.scrollTop)`,
+    `delta = currentTop - lastTranscriptScrollTop`;
+  - near the top (`currentTop <= 12`) or while **Memory & Cast** is open
+    (`!elements.storyDetailsPanel.hidden`): show the header;
+  - scrolling down (`delta > 6` and `currentTop > 48`): add `is-hidden`;
+  - scrolling up (`delta < -6`): remove `is-hidden`;
+  - then store `lastTranscriptScrollTop = currentTop`.
+- A helper such as `setChatHeadingHidden(hidden)` toggles `is-hidden` on
+  `.chat-heading` and always keeps it visible while the details panel is
+  open.
+- Opening or switching stories, and clicking `#story-details-button`,
+  shows the header again and resets `lastTranscriptScrollTop`.
+- Programmatic scrolls to the bottom (rendering messages, sending,
+  streaming, focusing the message box) update `lastTranscriptScrollTop`
+  so they are not mistaken for the user scrolling down.
+
+Result: while reading down a long conversation the Memory & Cast bar tucks
+away; a small upward flick brings it straight back, and opening
+**Memory & Cast** shows the panel directly below the header.
+
+Desktop (`@media (min-width: 800px)`) must keep working: sidebar on the
 left, chat on the right.
 
 ## 8. Tests
@@ -353,6 +403,8 @@ On the phone:
 2. **New story** -> **+ Add character**, fill in a character, create the
    story: **Memory & Cast** lists that character with **Personality &
    role** and **Appearance (for photos)** labels.
-3. Open a long conversation and scroll to the bottom: **Memory & Cast**
-   is still visible at the top.
+3. Open a long conversation and scroll down: the **Memory & Cast** bar
+   hides. Flick up slightly: it slides back in right away. At the very top
+   of the conversation it is always visible, and it stays visible while
+   the **Memory & Cast** panel is open.
 4. Tap the message box once: it stays visible above the keyboard.
