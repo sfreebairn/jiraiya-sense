@@ -483,7 +483,16 @@ class SendMessageTests(ChatUiTestCase):
         self.assertEqual(len(self.fake.chat_calls), 1)
         self.assertEqual(
             self.fake.chat_calls[0]["messages"],
-            [{"role": "user", "content": "Hi"}],
+            [
+                {
+                    "role": "system",
+                    "content": "There is a player insert character in this story who represents the user. "
+                    "Never think, speak, feel, decide, or act on behalf of the user's character. "
+                    "Only narrate the world, the environment, and the other characters (NPCs), "
+                    "then stop to let the user decide their own character's thoughts, words, and actions.",
+                },
+                {"role": "user", "content": "Hi"},
+            ],
         )
 
     def test_default_visual_style_is_included_as_system_message(self) -> None:
@@ -492,7 +501,14 @@ class SendMessageTests(ChatUiTestCase):
         self.assertEqual(
             self.fake.chat_calls[0]["messages"],
             [
-                {"role": "system", "content": "Visual style: photorealistic"},
+                {
+                    "role": "system",
+                    "content": "Visual style: photorealistic\n\n"
+                    "There is a player insert character in this story who represents the user. "
+                    "Never think, speak, feel, decide, or act on behalf of the user's character. "
+                    "Only narrate the world, the environment, and the other characters (NPCs), "
+                    "then stop to let the user decide their own character's thoughts, words, and actions.",
+                },
                 {"role": "user", "content": "Hi"},
             ],
         )
@@ -525,7 +541,11 @@ class SendMessageTests(ChatUiTestCase):
             "- Eldric: Grizzled innkeeper (Knows every rumor)\n"
             "- Mara: Red-haired scout\n"
             "- Ghost\n\n"
-            "Visual style: oil-painting",
+            "Visual style: oil-painting\n\n"
+            "There is a player insert character in this story who represents the user. "
+            "Never think, speak, feel, decide, or act on behalf of the user's character. "
+            "Only narrate the world, the environment, and the other characters (NPCs), "
+            "then stop to let the user decide their own character's thoughts, words, and actions.",
         )
         self.assertEqual(messages[-1], {"role": "user", "content": "Who are you?"})
 
@@ -534,7 +554,14 @@ class SendMessageTests(ChatUiTestCase):
         self.send(story.id, "Where now?")
         self.assertEqual(
             self.fake.chat_calls[0]["messages"][0],
-            {"role": "system", "content": "Story memory:\nThe bridge is out."},
+            {
+                "role": "system",
+                "content": "Story memory:\nThe bridge is out.\n\n"
+                "There is a player insert character in this story who represents the user. "
+                "Never think, speak, feel, decide, or act on behalf of the user's character. "
+                "Only narrate the world, the environment, and the other characters (NPCs), "
+                "then stop to let the user decide their own character's thoughts, words, and actions.",
+            },
         )
 
     def test_history_includes_prior_messages_in_order(self) -> None:
@@ -551,7 +578,11 @@ class SendMessageTests(ChatUiTestCase):
             [
                 {
                     "role": "system",
-                    "content": "Setup text\n\nVisual style: photorealistic",
+                    "content": "Setup text\n\nVisual style: photorealistic\n\n"
+                    "There is a player insert character in this story who represents the user. "
+                    "Never think, speak, feel, decide, or act on behalf of the user's character. "
+                    "Only narrate the world, the environment, and the other characters (NPCs), "
+                    "then stop to let the user decide their own character's thoughts, words, and actions.",
                 },
                 {"role": "user", "content": "First"},
                 {"role": "assistant", "content": "Second"},

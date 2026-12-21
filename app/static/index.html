@@ -28,12 +28,22 @@
       <aside class="story-sidebar" aria-label="Stories">
         <div class="sidebar-heading">
           <h2>Stories</h2>
-          <button class="button button-primary" id="new-story-button" type="button">New story</button>
+          <div class="sidebar-actions">
+            <button class="button button-secondary surprise-button" id="surprise-story-button" type="button">Surprise me</button>
+            <button class="button button-primary" id="new-story-button" type="button">New story</button>
+          </div>
         </div>
         <ul class="story-list" id="story-list" aria-label="Your stories"></ul>
 
         <form class="new-story-form" id="new-story-form" hidden>
           <h3>Create a story</h3>
+          <section class="surprise-concept" id="surprise-concept-section" aria-label="Surprise from a genre or concept">
+            <h4>Surprise from a genre or concept</h4>
+            <label for="surprise-concept-input">Genre or concept (optional)</label>
+            <input id="surprise-concept-input" type="text" maxlength="200"
+                   placeholder="e.g. cyberpunk train heist, cozy tavern fantasy, noir mystery">
+            <button class="button button-secondary" id="surprise-concept-button" type="button">Generate from concept</button>
+          </section>
           <label for="story-title-input">Title</label>
           <input id="story-title-input" name="title" type="text" maxlength="200" required>
           <label for="setup-prompt-input">Story setup</label>

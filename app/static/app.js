@@ -4,10 +4,13 @@
   const elements = {
     storyList: document.getElementById("story-list"),
     newStoryButton: document.getElementById("new-story-button"),
+    surpriseStoryButton: document.getElementById("surprise-story-button"),
     newStoryForm: document.getElementById("new-story-form"),
     titleInput: document.getElementById("story-title-input"),
     setupInput: document.getElementById("setup-prompt-input"),
     styleSelect: document.getElementById("visual-style-select"),
+    surpriseConceptInput: document.getElementById("surprise-concept-input"),
+    surpriseConceptButton: document.getElementById("surprise-concept-button"),
     modelSelect: document.getElementById("model-select"),
     modelSelectorGroup: document.getElementById("model-selector-group"),
     initialCharactersSection: document.getElementById("initial-characters-section"),
@@ -55,6 +58,7 @@
   };
 
   let lastTranscriptScrollTop = 0;
+  let formSessionDefaultStyle = elements.styleSelect.value;
 
   function showError(message) {
     elements.errorBanner.textContent = message;
@@ -328,6 +332,49 @@
       await openStory(data.story.id);
     } catch (error) {
       return;
+    }
+  }
+
+  async function createSurpriseStory(button, withConcept) {
+    const buttons = [elements.surpriseStoryButton, elements.surpriseConceptButton];
+    const body = {};
+    if (state.preferredModel) {
+      body.model = state.preferredModel;
+    }
+    if (withConcept) {
+      const concept = elements.surpriseConceptInput.value.trim();
+      if (concept) {
+        body.concept = concept;
+      }
+      if (elements.styleSelect.value !== formSessionDefaultStyle) {
+        body.visual_style = elements.styleSelect.value;
+      }
+    }
+
+    for (const surpriseButton of buttons) {
+      surpriseButton.disabled = true;
+    }
+    button.textContent = "Dreaming...";
+    try {
+      const data = await request("/api/stories/surprise", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      await refreshStories();
+      elements.newStoryForm.reset();
+      elements.newStoryForm.hidden = true;
+      elements.surpriseConceptInput.value = "";
+      resetInitialCharacters();
+      elements.modelSelect.value = state.preferredModel;
+      await openStory(data.story.id);
+    } catch (error) {
+      return;
+    } finally {
+      elements.surpriseStoryButton.disabled = false;
+      elements.surpriseConceptButton.disabled = false;
+      elements.surpriseStoryButton.textContent = "Surprise me";
+      elements.surpriseConceptButton.textContent = "Generate from concept";
     }
   }
 
@@ -769,11 +816,24 @@
     if (!elements.newStoryForm.hidden) {
       // Keep the top chrome (banner + Stories) visible while creating a story.
       setChatHeadingHidden(false);
+      formSessionDefaultStyle = elements.styleSelect.value;
       resetInitialCharacters();
       if (elements.modelSelect.value === "" && state.preferredModel) {
         elements.modelSelect.value = state.preferredModel;
       }
       elements.titleInput.focus();
+    }
+  });
+  elements.surpriseStoryButton.addEventListener("click", () => {
+    createSurpriseStory(elements.surpriseStoryButton, false);
+  });
+  elements.surpriseConceptButton.addEventListener("click", () => {
+    createSurpriseStory(elements.surpriseConceptButton, true);
+  });
+  elements.surpriseConceptInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      elements.surpriseConceptButton.click();
     }
   });
   elements.cancelNewStoryButton.addEventListener("click", () => {

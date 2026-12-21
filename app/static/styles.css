@@ -150,6 +150,16 @@ select:focus-visible {
   gap: 0.75rem;
 }
 
+.sidebar-heading {
+  flex-wrap: wrap;
+}
+
+.sidebar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
 .sidebar-heading h2,
 .chat-heading h2 {
   overflow: hidden;
@@ -193,6 +203,11 @@ select:focus-visible {
 
 .button-secondary:hover:not(:disabled) {
   border-color: var(--accent);
+}
+
+.surprise-button {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .button-danger {
@@ -258,6 +273,25 @@ select:focus-visible {
 .new-story-form h3 {
   margin: 0 0 0.2rem;
   font-size: 1rem;
+}
+
+.surprise-concept {
+  display: grid;
+  min-width: 0;
+  gap: 0.5rem;
+  margin-bottom: 0.25rem;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.65rem;
+  background: var(--panel-raised);
+}
+
+.surprise-concept h4 {
+  margin: 0;
+}
+
+.surprise-concept .button {
+  justify-self: start;
 }
 
 .model-selector-group {
