@@ -25,12 +25,14 @@ def story_json(story) -> dict:
 def message_json(message) -> dict:
     """Serialize a chat message.
 
-    image_prompt is included only when a photo prompt was saved, so
+    image_prompt and image_references are included only when saved, so
     messages without a generated photo keep their original response shape.
     """
     data = asdict(message)
     if data.get("image_prompt") is None:
         data.pop("image_prompt", None)
+    if data.get("image_references") is None:
+        data.pop("image_references", None)
     return data
 
 

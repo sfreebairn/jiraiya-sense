@@ -15,6 +15,7 @@
     .\setup.bat -SkipModelPull
     .\setup.bat -DefaultModel "llama3:8b"
     .\setup.bat -SkipComfyUI
+    .\setup.bat -SkipIpAdapter
     .\setup.bat -ComfyUIPath "D:\AI\ComfyUI_windows_portable"
 #>
 [CmdletBinding()]
@@ -22,6 +23,7 @@ param(
     [string]$DefaultModel = "hf.co/bartowski/MN-12B-Mag-Mell-R1-GGUF:Q4_K_M",
     [switch]$SkipModelPull,
     [switch]$SkipComfyUI,
+    [switch]$SkipIpAdapter,
     [string]$ComfyUIPath = "",
     [string]$CheckpointUrl = "https://huggingface.co/shootstuff/LUSTIFY-v2.0/resolve/main/lustifySDXLNSFWSFW_v20.safetensors",
     [string]$CheckpointFile = "lustifySDXLNSFWSFW_v20.safetensors"
@@ -703,6 +705,79 @@ if ($SkipComfyUI) {
             } else {
                 $Problems += "ComfyUI checkpoint"
             }
+        }
+
+        if ($SkipIpAdapter) {
+            Write-Warn "Skipped IP-Adapter installation (-SkipIpAdapter)."
+        } else {
+            $ipNodeDir = Join-Path $ComfyUIPath "ComfyUI\custom_nodes\ComfyUI_IPAdapter_plus"
+            if (Test-Path -LiteralPath $ipNodeDir) {
+                if ((Test-Path -LiteralPath (Join-Path $ipNodeDir ".git")) -and (Test-CommandExists "git")) {
+                    Write-Host "    Updating ComfyUI_IPAdapter_plus..."
+                    & git -C $ipNodeDir pull --ff-only | Out-Host
+                    if ($LASTEXITCODE -eq 0) {
+                        Write-Ok "ComfyUI_IPAdapter_plus updated."
+                    } else {
+                        Write-Warn "Could not update ComfyUI_IPAdapter_plus (exit code $LASTEXITCODE); keeping existing copy."
+                    }
+                } else {
+                    Write-Ok "ComfyUI_IPAdapter_plus already installed at $ipNodeDir"
+                }
+            } elseif (Test-CommandExists "git") {
+                $customNodesDir = Split-Path -Parent $ipNodeDir
+                if (-not (Test-Path -LiteralPath $customNodesDir)) {
+                    New-Item -ItemType Directory -Path $customNodesDir -Force | Out-Null
+                }
+                Write-Host "    Cloning ComfyUI_IPAdapter_plus..."
+                & git clone "https://github.com/cubiq/ComfyUI_IPAdapter_plus.git" $ipNodeDir | Out-Host
+                if ($LASTEXITCODE -eq 0) {
+                    Write-Ok "ComfyUI_IPAdapter_plus installed."
+                } else {
+                    Write-Fail "Could not clone ComfyUI_IPAdapter_plus (exit code $LASTEXITCODE)."
+                    $Problems += "ComfyUI_IPAdapter_plus"
+                }
+            } else {
+                $ipZipUrl = "https://github.com/cubiq/ComfyUI_IPAdapter_plus/archive/refs/heads/main.zip"
+                $ipZipPath = Join-Path $ComfyUIPath "ComfyUI_IPAdapter_plus-main.zip"
+                if (Save-RemoteFile -Url $ipZipUrl -Destination $ipZipPath -DisplayName "ComfyUI_IPAdapter_plus") {
+                    try {
+                        $customNodesDir = Split-Path -Parent $ipNodeDir
+                        if (-not (Test-Path -LiteralPath $customNodesDir)) {
+                            New-Item -ItemType Directory -Path $customNodesDir -Force | Out-Null
+                        }
+                        Expand-Archive -LiteralPath $ipZipPath -DestinationPath $customNodesDir -Force
+                        $extractedNode = Join-Path $customNodesDir "ComfyUI_IPAdapter_plus-main"
+                        if ((Test-Path -LiteralPath $extractedNode) -and -not (Test-Path -LiteralPath $ipNodeDir)) {
+                            Move-Item -LiteralPath $extractedNode -Destination $ipNodeDir
+                        }
+                        Remove-Item -LiteralPath $ipZipPath -Force -ErrorAction SilentlyContinue
+                        Write-Ok "ComfyUI_IPAdapter_plus installed from zip."
+                    } catch {
+                        Write-Fail "Could not extract ComfyUI_IPAdapter_plus: $($_.Exception.Message)"
+                        $Problems += "ComfyUI_IPAdapter_plus"
+                    }
+                } else {
+                    $Problems += "ComfyUI_IPAdapter_plus"
+                }
+            }
+
+            $ipAdapterUrl = "https://huggingface.co/h94/IP-Adapter/resolve/main/sdxl_models/ip-adapter-plus_sdxl_vit-h.safetensors"
+            $ipAdapterPath = Join-Path $ComfyUIPath "ComfyUI\models\ipadapter\ip-adapter-plus_sdxl_vit-h.safetensors"
+            if (Save-RemoteFile -Url $ipAdapterUrl -Destination $ipAdapterPath -DisplayName "IP-Adapter Plus SDXL model") {
+                Write-Ok "IP-Adapter model ready: $ipAdapterPath"
+            } else {
+                $Problems += "IP-Adapter model"
+            }
+
+            $clipVisionUrl = "https://huggingface.co/h94/IP-Adapter/resolve/main/models/image_encoder/model.safetensors"
+            $clipVisionPath = Join-Path $ComfyUIPath "ComfyUI\models\clip_vision\CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors"
+            if (Save-RemoteFile -Url $clipVisionUrl -Destination $clipVisionPath -DisplayName "CLIP-ViT-H-14 vision encoder") {
+                Write-Ok "CLIP vision encoder ready: $clipVisionPath"
+            } else {
+                $Problems += "CLIP vision encoder"
+            }
+
+            Write-Host "    Note: IP-Adapter PLUS adds ~1 GB VRAM on top of SDXL (fits 11 GB GTX 1080 Ti at 768x768). Restart ComfyUI after installing or updating." -ForegroundColor DarkGray
         }
         Write-Host "    Note: on GTX 10-series (Pascal) GPUs, do not run update_comfyui_and_python_dependencies.bat; newer PyTorch builds drop GTX 10-series support." -ForegroundColor Yellow
     } else {

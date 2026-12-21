@@ -19,6 +19,7 @@ from app.routes.characters import router as characters_router
 from app.routes.chat import APP_NAME, router as chat_router
 from app.routes.common import story_json as _story_json
 from app.routes.images import router as images_router
+from app.routes.portraits import router as portraits_router
 from app.routes.stories import router as stories_router
 from app.schemas import (
     AutoMemoryRequest,
@@ -28,6 +29,7 @@ from app.schemas import (
     CreateStoryRequest,
     GenerateImageRequest,
     InitialCharacter,
+    PlayerProfileRequest,
     RollbackRequest,
     StoryMessageRequest,
     SurpriseStoryRequest,
@@ -53,6 +55,7 @@ __all__ = [
     "CreateStoryRequest",
     "GenerateImageRequest",
     "InitialCharacter",
+    "PlayerProfileRequest",
     "RollbackRequest",
     "StoryMessageRequest",
     "SurpriseStoryRequest",
@@ -108,6 +111,7 @@ def create_app(
     app.include_router(stories_router)
     app.include_router(characters_router)
     app.include_router(images_router)
+    app.include_router(portraits_router)
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:

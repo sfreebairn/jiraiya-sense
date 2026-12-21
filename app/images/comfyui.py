@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 import random
 import time
 import uuid
@@ -73,6 +74,40 @@ class ComfyUIClient:
                 return [name for name in checkpoints if isinstance(name, str)]
         return []
 
+    def ip_adapter_available(self) -> bool:
+        """Return True only when ComfyUI_IPAdapter_plus nodes are loaded."""
+        try:
+            data = self._json("GET", "/object_info")
+        except Exception as exc:
+            logger.debug("IP-Adapter availability check failed: %s", exc)
+            return False
+        return "IPAdapterUnifiedLoader" in data and "IPAdapterAdvanced" in data
+
+    def upload_image(self, path: str | Path) -> str:
+        """Upload a local image to ComfyUI's input directory and return its name."""
+        file_path = Path(path)
+        suffix = file_path.suffix.lower()
+        content_type = {
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".webp": "image/webp",
+        }.get(suffix, "application/octet-stream")
+        image_bytes = file_path.read_bytes()
+        data = self._json(
+            "POST",
+            "/upload/image",
+            files={"image": (file_path.name, image_bytes, content_type)},
+            data={"overwrite": "true"},
+        )
+        name = data.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ComfyUIError("ComfyUI upload response is missing image name")
+        subfolder = data.get("subfolder")
+        if isinstance(subfolder, str) and subfolder.strip("/\\"):
+            return f"{subfolder.strip('/\\')}/{name}"
+        return name
+
     @staticmethod
     def build_txt2img_workflow(
         positive_prompt: str,
@@ -111,6 +146,112 @@ class ComfyUIClient:
             "7": {"class_type": "SaveImage", "inputs": {"images": ["6", 0], "filename_prefix": "jiraiya_sense"}},
         }
 
+    @staticmethod
+    def build_ipadapter_workflow(
+        positive_prompt: str,
+        negative_prompt: str,
+        checkpoint: str,
+        reference_images: list[str],
+        width: int = 768,
+        height: int = 768,
+        steps: int = 20,
+        cfg: float = 7.0,
+        seed: int | None = None,
+        sampler_name: str = "euler",
+        scheduler: str = "normal",
+    ) -> dict:
+        """Build a txt2img workflow chained through IP-Adapter reference nodes."""
+        workflow = ComfyUIClient.build_txt2img_workflow(
+            positive_prompt,
+            negative_prompt,
+            checkpoint,
+            width=width,
+            height=height,
+            steps=steps,
+            cfg=cfg,
+            seed=seed,
+            sampler_name=sampler_name,
+            scheduler=scheduler,
+        )
+        if not reference_images:
+            return workflow
+
+        workflow["10"] = {
+            "class_type": "IPAdapterUnifiedLoader",
+            "inputs": {
+                "model": ["1", 0],
+                "preset": "PLUS (high strength)",
+            },
+        }
+        ref_count = len(reference_images)
+        if ref_count > 1:
+            workflow["100"] = {
+                "class_type": "SolidMask",
+                "inputs": {"value": 0.0, "width": width, "height": height},
+            }
+            slice_width = max(1, width // ref_count)
+            feather_px = max(8, min(64, slice_width // 6))
+
+        prev_model = ["10", 0]
+        for index, ref_name in enumerate(reference_images, start=1):
+            load_id = str(10 + index * 2 - 1)
+            apply_id = str(10 + index * 2)
+            workflow[load_id] = {
+                "class_type": "LoadImage",
+                "inputs": {"image": ref_name},
+            }
+            apply_inputs = {
+                "model": prev_model,
+                "ipadapter": ["10", 1],
+                "image": [load_id, 0],
+                "weight": 0.55,
+                "weight_type": "linear",
+                "combine_embeds": "concat",
+                "start_at": 0.15,
+                "end_at": 0.85,
+                "embeds_scaling": "V only",
+            }
+            if ref_count > 1:
+                slot = index - 1
+                slice_x = slot * slice_width
+                region_w = width - slice_x if index == ref_count else slice_width
+                mask_base = 100 + index * 3
+                solid_id = str(mask_base - 2)
+                feather_id = str(mask_base - 1)
+                composite_id = str(mask_base)
+                workflow[solid_id] = {
+                    "class_type": "SolidMask",
+                    "inputs": {"value": 1.0, "width": region_w, "height": height},
+                }
+                workflow[feather_id] = {
+                    "class_type": "FeatherMask",
+                    "inputs": {
+                        "mask": [solid_id, 0],
+                        "left": feather_px if slot > 0 else 0,
+                        "top": 0,
+                        "right": feather_px if index < ref_count else 0,
+                        "bottom": 0,
+                    },
+                }
+                workflow[composite_id] = {
+                    "class_type": "MaskComposite",
+                    "inputs": {
+                        "destination": ["100", 0],
+                        "source": [feather_id, 0],
+                        "x": slice_x,
+                        "y": 0,
+                        "operation": "add",
+                    },
+                }
+                apply_inputs["attn_mask"] = [composite_id, 0]
+            workflow[apply_id] = {
+                "class_type": "IPAdapterAdvanced",
+                "inputs": apply_inputs,
+            }
+            prev_model = [apply_id, 0]
+        workflow["5"]["inputs"]["model"] = prev_model
+        return workflow
+
     def generate_image(
         self,
         positive_prompt: str,
@@ -124,6 +265,7 @@ class ComfyUIClient:
         sampler_name: str = "euler",
         scheduler: str = "normal",
         progress_callback=None,
+        reference_images: list[str] | None = None,
     ) -> bytes:
         resolved_checkpoint = checkpoint.strip() if checkpoint else ""
         if not resolved_checkpoint:
@@ -132,18 +274,33 @@ class ComfyUIClient:
         if not resolved_checkpoint:
             raise ComfyUIError("No ComfyUI checkpoint is installed")
 
-        workflow = self.build_txt2img_workflow(
-            positive_prompt,
-            negative_prompt,
-            resolved_checkpoint,
-            width=width,
-            height=height,
-            steps=steps,
-            cfg=cfg,
-            seed=seed,
-            sampler_name=sampler_name,
-            scheduler=scheduler,
-        )
+        if reference_images:
+            workflow = self.build_ipadapter_workflow(
+                positive_prompt,
+                negative_prompt,
+                resolved_checkpoint,
+                list(reference_images),
+                width=width,
+                height=height,
+                steps=steps,
+                cfg=cfg,
+                seed=seed,
+                sampler_name=sampler_name,
+                scheduler=scheduler,
+            )
+        else:
+            workflow = self.build_txt2img_workflow(
+                positive_prompt,
+                negative_prompt,
+                resolved_checkpoint,
+                width=width,
+                height=height,
+                steps=steps,
+                cfg=cfg,
+                seed=seed,
+                sampler_name=sampler_name,
+                scheduler=scheduler,
+            )
         listener = None
         prompt_request = {"prompt": workflow}
         if progress_callback is not None and self.transport is None:

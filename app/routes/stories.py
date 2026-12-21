@@ -35,11 +35,33 @@ def list_stories(http_request: Request) -> dict:
     }
 
 
+def _maybe_copy_player_character(store, story_id: int) -> None:
+    profile = store.get_player_profile()
+    player_name = profile.name.strip()
+    if not player_name:
+        return
+    existing_names = {
+        character.name.strip().casefold()
+        for character in store.list_characters(story_id)
+    }
+    if player_name.casefold() in existing_names:
+        return
+    store.add_character(
+        story_id,
+        player_name,
+        appearance=profile.appearance,
+        notes=profile.notes,
+        reference_image_path=profile.reference_image_path,
+        role=profile.role or "Player",
+    )
+
+
 @router.post("/api/stories", status_code=201)
 def create_story(http_request: Request, request: CreateStoryRequest) -> dict:
     if not request.title.strip():
         raise HTTPException(status_code=400, detail="title must not be blank")
-    story = http_request.app.state.story_store.create_story(
+    store = http_request.app.state.story_store
+    story = store.create_story(
         request.title,
         setup_prompt=request.setup_prompt or "",
         story_memory=request.story_memory or "",
@@ -51,12 +73,13 @@ def create_story(http_request: Request, request: CreateStoryRequest) -> dict:
             name = item.name.strip()
             if not name:
                 continue
-            http_request.app.state.story_store.add_character(
+            store.add_character(
                 story.id,
                 name,
                 appearance=(item.appearance or "").strip(),
                 notes=(item.notes or "").strip(),
             )
+    _maybe_copy_player_character(store, story.id)
     return {"story": story_json(story)}
 
 
@@ -165,6 +188,7 @@ def surprise_story(http_request: Request, request: SurpriseStoryRequest | None =
             notes=character["notes"],
             appearance=character["appearance"],
         )
+    _maybe_copy_player_character(store, story.id)
     saved_opening = store.append_message(
         story.id, "assistant", opening_message.strip()
     )

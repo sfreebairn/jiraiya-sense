@@ -84,3 +84,10 @@ class UpdateCharacterRequest(BaseModel):
 class AutoMemoryRequest(BaseModel):
     model: str | None = None
     options: dict | None = None
+
+
+class PlayerProfileRequest(BaseModel):
+    name: str | None = None
+    role: str | None = None
+    appearance: str | None = None
+    notes: str | None = None

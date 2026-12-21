@@ -551,6 +551,7 @@ select:focus-visible {
 
 .character-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.5rem;
   margin-top: 0.65rem;
 }
@@ -558,6 +559,63 @@ select:focus-visible {
 .character-actions .button {
   min-height: 44px;
   padding: 0.5rem 0.75rem;
+}
+
+.character-portrait-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin: 0.5rem 0 0.65rem;
+}
+
+.character-portrait {
+  width: 72px;
+  height: 72px;
+  object-fit: cover;
+  border: 1px solid var(--border);
+  border-radius: 0.65rem;
+  background: var(--panel-raised);
+  cursor: pointer;
+}
+
+.character-portrait[hidden] {
+  display: none;
+}
+
+.character-portrait-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.character-portrait-actions .button {
+  min-height: 40px;
+  padding: 0.4rem 0.65rem;
+  font-size: 0.85rem;
+}
+
+.player-profile-panel {
+  margin-top: 0.75rem;
+  padding: 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  background: var(--panel-raised);
+}
+
+.player-profile-panel[hidden] {
+  display: none;
+}
+
+.player-profile-panel h3 {
+  margin: 0 0 0.5rem;
+  font-size: 1rem;
+}
+
+.player-profile-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
 }
 
 .chat-transcript {
@@ -613,6 +671,17 @@ select:focus-visible {
   margin-top: 0.65rem;
   border-radius: 0.7rem;
   cursor: pointer;
+}
+
+.message-image-references {
+  margin: 0.35rem 0 0;
+  color: var(--muted);
+  font-size: 0.78rem;
+  line-height: 1.35;
+}
+
+.message-image-references.is-warning {
+  color: #fbbf24;
 }
 
 .generate-photo-button {
