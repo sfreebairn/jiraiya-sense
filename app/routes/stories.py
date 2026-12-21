@@ -6,6 +6,7 @@ from dataclasses import asdict
 
 from fastapi import APIRouter, HTTPException, Request
 
+from app.images.vram import release_comfyui_memory_before_chat
 from app.llm.ollama import OllamaConnectionError, OllamaError
 from app.prompts import (
     VISUAL_STYLES,
@@ -13,7 +14,7 @@ from app.prompts import (
     build_surprise_prompt,
     parse_json_object,
 )
-from app.routes.common import resolve_model, story_json
+from app.routes.common import message_json, resolve_model, story_json
 from app.schemas import (
     AutoMemoryRequest,
     CreateStoryRequest,
@@ -88,6 +89,7 @@ def surprise_story(http_request: Request, request: SurpriseStoryRequest | None =
     )
     options = request.options if request else None
     prompt = build_surprise_prompt(concept)
+    release_comfyui_memory_before_chat(http_request.app.state)
     try:
         reply = http_request.app.state.ollama_client.chat(
             model=used_model,
@@ -171,7 +173,7 @@ def surprise_story(http_request: Request, request: SurpriseStoryRequest | None =
         "characters": [
             asdict(character) for character in store.list_characters(story.id)
         ],
-        "opening_message": asdict(saved_opening),
+        "opening_message": message_json(saved_opening),
     }
 
 
@@ -187,7 +189,7 @@ def get_story(http_request: Request, story_id: int) -> dict:
     return {
         "story": story_json(story),
         "characters": [asdict(character) for character in characters],
-        "messages": [asdict(message) for message in messages],
+        "messages": [message_json(message) for message in messages],
     }
 
 
@@ -250,6 +252,7 @@ def auto_memory(
             detail="No model specified. Set a model for the story or OLLAMA_MODEL.",
         )
 
+    release_comfyui_memory_before_chat(http_request.app.state)
     existing_characters = store.list_characters(story_id)
     ollama_messages = build_auto_memory_messages(
         story, existing_characters, messages

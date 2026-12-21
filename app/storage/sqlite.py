@@ -53,6 +53,7 @@ class Message:
     content: str
     image_path: str | None
     created_at: str
+    image_prompt: str | None = None
 
 
 _UNSET: Any = object()
@@ -99,10 +100,21 @@ class StoryStore:
                     role TEXT NOT NULL,
                     content TEXT NOT NULL,
                     image_path TEXT,
-                    created_at TEXT NOT NULL
+                    created_at TEXT NOT NULL,
+                    image_prompt TEXT
                 );
                 """
             )
+            self._migrate_messages(connection)
+
+    @staticmethod
+    def _migrate_messages(connection: sqlite3.Connection) -> None:
+        """Add columns introduced after a database was first created."""
+        columns = {
+            row["name"] for row in connection.execute("PRAGMA table_info(messages)")
+        }
+        if "image_prompt" not in columns:
+            connection.execute("ALTER TABLE messages ADD COLUMN image_prompt TEXT")
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
@@ -149,6 +161,7 @@ class StoryStore:
             content=row["content"],
             image_path=row["image_path"],
             created_at=row["created_at"],
+            image_prompt=row["image_prompt"] if "image_prompt" in row.keys() else None,
         )
 
     @staticmethod
@@ -370,6 +383,37 @@ class StoryStore:
                 (story_id,),
             ).fetchall()
             return [self._message(row) for row in rows]
+
+    def set_message_image(
+        self,
+        story_id: int,
+        message_id: int,
+        image_path: str,
+        image_prompt: str | None | Any = _UNSET,
+    ) -> Message:
+        """Save the generated image filename and, when given, its prompt."""
+        with self._connection() as connection:
+            self._require_story(connection, story_id)
+            if image_prompt is _UNSET:
+                cursor = connection.execute(
+                    "UPDATE messages SET image_path = ? WHERE story_id = ? AND id = ?",
+                    (image_path, story_id, message_id),
+                )
+            else:
+                cursor = connection.execute(
+                    "UPDATE messages SET image_path = ?, image_prompt = ? "
+                    "WHERE story_id = ? AND id = ?",
+                    (image_path, image_prompt, story_id, message_id),
+                )
+            if cursor.rowcount == 0:
+                raise MessageNotFoundError(
+                    f"Message {message_id} not found in story {story_id}"
+                )
+            row = connection.execute(
+                "SELECT * FROM messages WHERE story_id = ? AND id = ?",
+                (story_id, message_id),
+            ).fetchone()
+            return self._message(row)
 
     def rollback_to_message(self, story_id: int, message_id: int) -> int:
         with self._connection() as connection:

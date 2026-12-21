@@ -5,18 +5,26 @@
 .DESCRIPTION
     Checks and installs Git, Python 3.10+, the local .venv and requirements,
     reports the NVIDIA GPU, checks and installs Ollama, pulls a default
-    roleplay model if none is installed, then runs the environment check and
-    the test suite. Written for Windows PowerShell 5.1.
+    roleplay model if none is installed, installs ComfyUI (Windows portable,
+    cu126 build for GTX 10-series / Pascal GPUs) and the default unfiltered
+    SDXL checkpoint, then runs the environment check and the test suite.
+    Written for Windows PowerShell 5.1.
 
 .EXAMPLE
     .\setup.bat
     .\setup.bat -SkipModelPull
     .\setup.bat -DefaultModel "llama3:8b"
+    .\setup.bat -SkipComfyUI
+    .\setup.bat -ComfyUIPath "D:\AI\ComfyUI_windows_portable"
 #>
 [CmdletBinding()]
 param(
     [string]$DefaultModel = "hf.co/bartowski/MN-12B-Mag-Mell-R1-GGUF:Q4_K_M",
-    [switch]$SkipModelPull
+    [switch]$SkipModelPull,
+    [switch]$SkipComfyUI,
+    [string]$ComfyUIPath = "",
+    [string]$CheckpointUrl = "https://huggingface.co/shootstuff/LUSTIFY-v2.0/resolve/main/lustifySDXLNSFWSFW_v20.safetensors",
+    [string]$CheckpointFile = "lustifySDXLNSFWSFW_v20.safetensors"
 )
 
 $ErrorActionPreference = "Continue"
@@ -204,13 +212,255 @@ function Get-LanIPv4 {
     return $ip
 }
 
+
+function Save-RemoteFile {
+    # Downloads Url to Destination with curl.exe (resume + live progress).
+    # Data goes to "<Destination>.part" and is renamed only after curl
+    # succeeds, so an interrupted download resumes on the next run instead of
+    # leaving a corrupt final file. Returns $true when Destination exists.
+    param(
+        [string]$Url,
+        [string]$Destination,
+        [string]$DisplayName
+    )
+    if (Test-Path -LiteralPath $Destination) {
+        Write-Ok "$DisplayName already downloaded: $Destination"
+        return $true
+    }
+    $curl = Get-Command "curl.exe" -ErrorAction SilentlyContinue
+    if ($null -eq $curl) {
+        Write-Fail "curl.exe was not found. It is included with Windows 10/11 and is needed to download $DisplayName."
+        return $false
+    }
+    $part = "$Destination.part"
+    $destDir = Split-Path -Parent $Destination
+    if ($destDir -and -not (Test-Path -LiteralPath $destDir)) {
+        New-Item -ItemType Directory -Path $destDir -Force | Out-Null
+    }
+    if (Test-Path -LiteralPath $part) {
+        Write-Host "    Resuming partial download of $DisplayName..."
+    } else {
+        Write-Host "    Downloading $DisplayName..."
+    }
+    Write-Host "    $Url" -ForegroundColor DarkGray
+    # Call curl.exe directly (not piped) so its live progress meter renders.
+    & $curl.Source -L --fail --retry 3 -C - -o $part $Url
+    $code = $LASTEXITCODE
+    if ($code -eq 33 -and (Test-Path -LiteralPath $part)) {
+        # Exit code 33: the server refused the resume range. If the .part file
+        # is already complete (same size as the remote file), keep it.
+        # Otherwise start the download again from the beginning.
+        $remoteSize = Get-RemoteFileSize -Url $Url
+        $partSize = (Get-Item -LiteralPath $part).Length
+        if ($remoteSize -gt 0 -and $partSize -eq $remoteSize) {
+            $code = 0
+        } else {
+            Write-Warn "Could not resume the partial download of $DisplayName; downloading it again from the start."
+            Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue
+            & $curl.Source -L --fail --retry 3 -o $part $Url
+            $code = $LASTEXITCODE
+        }
+    }
+    if ($code -ne 0) {
+        Write-Fail "Download of $DisplayName failed (curl exit code $code). Run setup again to resume."
+        return $false
+    }
+    if (-not (Test-Path -LiteralPath $part)) {
+        Write-Fail "Download of $DisplayName finished, but $part is missing."
+        return $false
+    }
+    Move-Item -LiteralPath $part -Destination $Destination -Force
+    Write-Ok "Downloaded $DisplayName."
+    return $true
+}
+
+function Get-RemoteFileSize {
+    param([string]$Url)
+    try {
+        $headers = @(& curl.exe -sI -L --fail $Url 2>$null)
+        $size = [int64]0
+        foreach ($line in $headers) {
+            if (([string]$line) -match "^\s*Content-Length:\s*(\d+)") {
+                $size = [int64]$Matches[1]
+            }
+        }
+        return $size
+    } catch {
+        return 0
+    }
+}
+
+function Get-SevenZip {
+    # Returns the path to 7z.exe, or $null.
+    # winget's 7-Zip installer does not add 7-Zip to PATH, and an already
+    # running terminal keeps its old PATH anyway, so also look in the 7-Zip
+    # registry keys, the standard install folders, and the WinGet links folder.
+    Update-SessionPath
+
+    foreach ($name in @("7z.exe", "7z")) {
+        $commands = @(Get-Command $name -All -ErrorAction SilentlyContinue)
+        foreach ($cmd in $commands) {
+            if ($cmd.CommandType -ne "Application") { continue }
+            if ($cmd.Source -and (Test-Path -LiteralPath $cmd.Source -PathType Leaf)) {
+                return $cmd.Source
+            }
+        }
+    }
+
+    $candidates = @()
+
+    # Registry: 7-Zip records its install folder in Path / Path64.
+    $regKeys = @(
+        "HKLM:\SOFTWARE\7-Zip",
+        "HKLM:\SOFTWARE\WOW6432Node\7-Zip",
+        "HKCU:\SOFTWARE\7-Zip"
+    )
+    foreach ($key in $regKeys) {
+        foreach ($valueName in @("Path64", "Path")) {
+            try {
+                $item = Get-ItemProperty -LiteralPath $key -Name $valueName -ErrorAction SilentlyContinue
+            } catch {
+                $item = $null
+            }
+            if ($null -eq $item) { continue }
+            $dir = $item.$valueName
+            if ($dir) {
+                $dir = ([string]$dir).Trim().Trim('"')
+                if ($dir) {
+                    $candidates += (Join-Path $dir "7z.exe")
+                }
+            }
+        }
+    }
+
+    # Standard install folders. ProgramW6432 is the real 64-bit Program Files
+    # even when setup runs in 32-bit PowerShell.
+    $roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramW6432)
+    foreach ($root in $roots) {
+        if ($root) {
+            $candidates += (Join-Path $root "7-Zip\7z.exe")
+        }
+    }
+    if ($env:LOCALAPPDATA) {
+        $candidates += (Join-Path $env:LOCALAPPDATA "Programs\7-Zip\7z.exe")
+        $candidates += (Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Links\7z.exe")
+    }
+
+    foreach ($candidate in $candidates) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+            return $candidate
+        }
+    }
+    return $null
+}
+
+function Test-SamePath {
+    param([string]$Left, [string]$Right)
+    try {
+        $a = [System.IO.Path]::GetFullPath($Left).TrimEnd("\")
+        $b = [System.IO.Path]::GetFullPath($Right).TrimEnd("\")
+        return ($a -ieq $b)
+    } catch {
+        return ($Left -ieq $Right)
+    }
+}
+
+function Expand-ComfyArchive {
+    # Extracts the ComfyUI portable .7z so that ComfyUI\main.py ends up at
+    # "<ComfyUIPath>\ComfyUI\main.py". The archive contains a top-level
+    # "ComfyUI_windows_portable" folder, so it is extracted into the parent
+    # folder of ComfyUIPath and moved into place when ComfyUIPath has a
+    # different name. Returns $true on success.
+    param(
+        [string]$Archive,
+        [string]$Destination
+    )
+    $parent = Split-Path -Parent $Destination
+    if (-not $parent) {
+        Write-Fail "ComfyUI path must not be a drive root: $Destination"
+        return $false
+    }
+    if (-not (Test-Path -LiteralPath $parent)) {
+        New-Item -ItemType Directory -Path $parent -Force | Out-Null
+    }
+
+    $sevenZip = Get-SevenZip
+    if ($null -eq $sevenZip) {
+        Write-Warn "7-Zip not found."
+        Install-WithWinget -Id "7zip.7zip" -DisplayName "7-Zip" -Note "(Needed to extract the ComfyUI .7z archive.)"
+        $sevenZip = Get-SevenZip
+    }
+
+    if ($null -eq $sevenZip) {
+        # Windows tar.exe (bsdtar) cannot read LZMA2 .7z archives
+        # ("tar.exe: LZMA codec is unsupported"), so do not fall back to it.
+        Write-Fail "7-Zip (7z.exe) was not found, even after trying to install it with winget."
+        Write-Fail "7-Zip is required to extract $Archive."
+        Write-Host "    Install 7-Zip from https://www.7-zip.org/ (or run: winget install -e --id 7zip.7zip)," -ForegroundColor Yellow
+        Write-Host "    then close this window, open a new Command Prompt, and run .\setup.bat again." -ForegroundColor Yellow
+        Write-Host "    The downloaded archive is kept, so setup will not download it again." -ForegroundColor Yellow
+        return $false
+    }
+
+    # 7-Zip's -o switch takes the folder directly after -o. Drop a trailing
+    # backslash (e.g. "D:\\") so it cannot escape a closing quote.
+    $outDir = $parent
+    if ($outDir.Length -gt 3) {
+        $outDir = $outDir.TrimEnd("\")
+    }
+    Write-Host "    Extracting with $sevenZip (about 2 GB compressed; this can take a few minutes)..."
+    & $sevenZip x $Archive "-o$outDir" -y
+    $extractCode = $LASTEXITCODE
+    # 7-Zip exit codes: 0 = OK, 1 = warning (checked below via main.py), 2+ = error.
+    if ($extractCode -ne 0 -and $extractCode -ne 1) {
+        Write-Fail "Extracting $Archive failed (7-Zip exit code $extractCode)."
+        return $false
+    }
+    if ($extractCode -eq 1) {
+        Write-Warn "7-Zip reported a warning (exit code 1); checking the extracted files."
+    }
+
+    $mainPy = Join-Path $Destination "ComfyUI\main.py"
+    if (-not (Test-Path -LiteralPath $mainPy)) {
+        $extracted = Join-Path $parent "ComfyUI_windows_portable"
+        $extractedMain = Join-Path $extracted "ComfyUI\main.py"
+        if ((Test-Path -LiteralPath $extractedMain) -and -not (Test-SamePath $extracted $Destination)) {
+            if (Test-Path -LiteralPath $Destination) {
+                $children = @(Get-ChildItem -LiteralPath $Destination -Force -ErrorAction SilentlyContinue)
+                if ($children.Count -eq 0) {
+                    Remove-Item -LiteralPath $Destination -Force
+                } else {
+                    Write-Fail "$Destination already exists and is not empty, so the extracted ComfyUI cannot be moved there."
+                    return $false
+                }
+            }
+            Move-Item -LiteralPath $extracted -Destination $Destination
+        }
+    }
+
+    # Safety net: never leave a double-nested ComfyUI_windows_portable folder.
+    $nested = Join-Path $Destination "ComfyUI_windows_portable"
+    if (-not (Test-Path -LiteralPath $mainPy) -and (Test-Path -LiteralPath (Join-Path $nested "ComfyUI\main.py"))) {
+        foreach ($item in @(Get-ChildItem -LiteralPath $nested -Force)) {
+            Move-Item -LiteralPath $item.FullName -Destination $Destination -Force
+        }
+        Remove-Item -LiteralPath $nested -Recurse -Force
+    }
+
+    if (Test-Path -LiteralPath $mainPy) {
+        return $true
+    }
+    Write-Fail "Extraction finished, but $mainPy was not found."
+    return $false
+}
+
 Set-Location $RepoRoot
 Write-Host "Jiraiya Sense setup" -ForegroundColor Magenta
 Write-Host "Project folder: $RepoRoot"
 Update-SessionPath
 
 # ---------------------------------------------------------------------------
-Write-Step "Step 1/7: Git"
+Write-Step "Step 1/8: Git"
 if (Test-CommandExists "git") {
     Write-Ok (& git --version)
 } else {
@@ -225,7 +475,7 @@ if (Test-CommandExists "git") {
 }
 
 # ---------------------------------------------------------------------------
-Write-Step "Step 2/7: Python 3.10 or newer"
+Write-Step "Step 2/8: Python 3.10 or newer"
 $python = Get-PythonLauncher
 if ($null -eq $python) {
     Write-Warn "Python 3.10+ not found."
@@ -240,7 +490,7 @@ if ($null -ne $python) {
 }
 
 # ---------------------------------------------------------------------------
-Write-Step "Step 3/7: Virtual environment and dependencies"
+Write-Step "Step 3/8: Virtual environment and dependencies"
 if ($null -eq $python -and -not (Test-Path $VenvPython)) {
     Write-Fail "Skipping .venv setup because Python 3.10+ is missing."
     $Problems += ".venv"
@@ -272,7 +522,7 @@ if ($null -eq $python -and -not (Test-Path $VenvPython)) {
 }
 
 # ---------------------------------------------------------------------------
-Write-Step "Step 4/7: NVIDIA GPU"
+Write-Step "Step 4/8: NVIDIA GPU"
 $nvidiaSmi = $null
 $smiCommand = Get-Command "nvidia-smi" -ErrorAction SilentlyContinue
 if ($null -ne $smiCommand) {
@@ -343,7 +593,7 @@ if ($null -ne $nvidiaSmi) {
 }
 
 # ---------------------------------------------------------------------------
-Write-Step "Step 5/7: Ollama and default model"
+Write-Step "Step 5/8: Ollama and default model"
 if (Test-CommandExists "ollama") {
     Write-Ok "Ollama is installed."
 } else {
@@ -399,7 +649,70 @@ if ($null -eq $tags) {
 }
 
 # ---------------------------------------------------------------------------
-Write-Step "Step 6/7: Environment verification and tests"
+Write-Step "Step 6/8: ComfyUI and default image checkpoint"
+if (-not $ComfyUIPath) {
+    if ($env:USERPROFILE) {
+        $ComfyUIPath = Join-Path $env:USERPROFILE "ComfyUI_windows_portable"
+    } else {
+        $ComfyUIPath = Join-Path $RepoRoot "ComfyUI_windows_portable"
+    }
+} elseif (-not [System.IO.Path]::IsPathRooted($ComfyUIPath)) {
+    $ComfyUIPath = Join-Path $RepoRoot $ComfyUIPath
+}
+$ComfyUIMain = Join-Path $ComfyUIPath "ComfyUI\main.py"
+$ComfyArchiveUrl = "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.49.0/ComfyUI_windows_portable_nvidia_cu126.7z"
+
+if ($SkipComfyUI) {
+    Write-Warn "Skipped ComfyUI and checkpoint installation (-SkipComfyUI)."
+} else {
+    if (Test-Path -LiteralPath $ComfyUIMain) {
+        Write-Ok "ComfyUI already installed at $ComfyUIPath."
+    } else {
+        Write-Host "    ComfyUI not found at $ComfyUIPath. Installing ComfyUI v0.49.0 portable (cu126, supports GTX 10-series)."
+        Write-Host "    (The download is about 2 GB; live progress appears below. Interrupted downloads resume on the next run.)" -ForegroundColor DarkGray
+        $comfyParent = Split-Path -Parent $ComfyUIPath
+        $archivePath = Join-Path $comfyParent "ComfyUI_windows_portable_nvidia_cu126.7z"
+        if (Save-RemoteFile -Url $ComfyArchiveUrl -Destination $archivePath -DisplayName "ComfyUI portable (cu126)") {
+            if (Expand-ComfyArchive -Archive $archivePath -Destination $ComfyUIPath) {
+                Write-Ok "ComfyUI installed at $ComfyUIPath."
+                # Only delete the archive after extraction succeeded and
+                # ComfyUI\main.py is verified to exist.
+                if (Test-Path -LiteralPath $ComfyUIMain) {
+                    Remove-Item -LiteralPath $archivePath -Force -ErrorAction SilentlyContinue
+                }
+            } else {
+                # Keep the ~2 GB archive so the next run of setup can extract it
+                # again without downloading it again.
+                Write-Fail "ComfyUI installation failed. The downloaded archive was kept at $archivePath; run setup again to retry without downloading it again."
+                $Problems += "ComfyUI"
+            }
+        } else {
+            $Problems += "ComfyUI download"
+        }
+    }
+
+    if (Test-Path -LiteralPath $ComfyUIMain) {
+        $checkpointDir = Join-Path $ComfyUIPath "ComfyUI\models\checkpoints"
+        $checkpointPath = Join-Path $checkpointDir $CheckpointFile
+        if (Test-Path -LiteralPath $checkpointPath) {
+            Write-Ok "Checkpoint already installed: $checkpointPath"
+        } else {
+            Write-Host "    (The default SDXL checkpoint is about 6.9 GB; live progress appears below. Interrupted downloads resume on the next run.)" -ForegroundColor DarkGray
+            if (Save-RemoteFile -Url $CheckpointUrl -Destination $checkpointPath -DisplayName "checkpoint $CheckpointFile") {
+                Write-Ok "Checkpoint installed: $checkpointPath"
+            } else {
+                $Problems += "ComfyUI checkpoint"
+            }
+        }
+        Write-Host "    Note: on GTX 10-series (Pascal) GPUs, do not run update_comfyui_and_python_dependencies.bat; newer PyTorch builds drop GTX 10-series support." -ForegroundColor Yellow
+    } else {
+        Write-Warn "Skipping the checkpoint download because ComfyUI is not installed at $ComfyUIPath."
+    }
+}
+
+# ---------------------------------------------------------------------------
+Write-Step "Step 7/8: Environment verification and tests"
+
 $checkExit = 1
 $testExit = 1
 if (Test-Path $VenvPython) {
@@ -415,14 +728,24 @@ if (Test-Path $VenvPython) {
 }
 
 # ---------------------------------------------------------------------------
-Write-Step "Step 7/7: Next steps"
+Write-Step "Step 8/8: Next steps"
 $lanIp = Get-LanIPv4
 Write-Host ""
-Write-Host "Start the server (Command Prompt or PowerShell):"
+Write-Host "Start ComfyUI and the server together (Command Prompt or PowerShell):"
+Write-Host ""
+Write-Host "    cd `"$RepoRoot`""
+Write-Host "    .\start.bat"
+Write-Host ""
+Write-Host "Or start only the server:"
 Write-Host ""
 Write-Host "    cd `"$RepoRoot`""
 Write-Host "    .venv\Scripts\python -m uvicorn app.main:app --host 0.0.0.0 --port 8000"
 Write-Host ""
+if (-not $SkipComfyUI) {
+    Write-Host "ComfyUI folder: $ComfyUIPath"
+    Write-Host "Reminder: on GTX 10-series (Pascal) GPUs, do not run update_comfyui_and_python_dependencies.bat."
+    Write-Host ""
+}
 Write-Host "Open on this PC:   http://127.0.0.1:8000"
 if ($lanIp) {
     Write-Host "Open on phone:     http://$($lanIp):8000   (phone must be on the same Wi-Fi/LAN)"

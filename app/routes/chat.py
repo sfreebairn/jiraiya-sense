@@ -9,9 +9,10 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from app import __version__
+from app.images.vram import release_comfyui_memory_before_chat
 from app.llm.ollama import OllamaConnectionError, OllamaError
 from app.prompts import build_story_messages
-from app.routes.common import resolve_model, story_json
+from app.routes.common import message_json, resolve_model, story_json
 from app.schemas import ChatRequest, RollbackRequest, StoryMessageRequest
 from app.storage import MessageNotFoundError, StoryNotFoundError
 
@@ -56,6 +57,7 @@ def chat(http_request: Request, request: ChatRequest) -> dict:
         {"role": message.role, "content": message.content}
         for message in request.messages
     ]
+    release_comfyui_memory_before_chat(http_request.app.state)
 
     try:
         reply = http_request.app.state.ollama_client.chat(
@@ -93,6 +95,7 @@ def send_story_message(http_request: Request, story_id: int, request: StoryMessa
         )
 
     ollama_messages = build_story_messages(store, story, request.content)
+    release_comfyui_memory_before_chat(http_request.app.state)
 
     try:
         reply = http_request.app.state.ollama_client.chat(
@@ -113,8 +116,8 @@ def send_story_message(http_request: Request, story_id: int, request: StoryMessa
     return {
         "story": story_json(updated_story),
         "model": used_model,
-        "user_message": asdict(user_message),
-        "assistant_message": asdict(assistant_message),
+        "user_message": message_json(user_message),
+        "assistant_message": message_json(assistant_message),
     }
 
 
@@ -141,6 +144,7 @@ def stream_story_message(http_request: Request, story_id: int, request: StoryMes
         )
 
     ollama_messages = build_story_messages(store, story, request.content)
+    release_comfyui_memory_before_chat(http_request.app.state)
 
     def sse_event(name: str, data: dict) -> str:
         return f"event: {name}\ndata: {json.dumps(data)}\n\n"
@@ -176,8 +180,8 @@ def stream_story_message(http_request: Request, story_id: int, request: StoryMes
             {
                 "story": story_json(updated_story),
                 "model": used_model,
-                "user_message": asdict(user_message),
-                "assistant_message": asdict(assistant_message),
+                "user_message": message_json(user_message),
+                "assistant_message": message_json(assistant_message),
             },
         )
 
@@ -201,5 +205,5 @@ def rollback_story(http_request: Request, story_id: int, request: RollbackReques
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {
         "story": story_json(story),
-        "messages": [asdict(message) for message in messages],
+        "messages": [message_json(message) for message in messages],
     }

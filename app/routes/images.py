@@ -1,0 +1,310 @@
+"""Local image generation, health, and image-serving routes."""
+
+from __future__ import annotations
+
+import inspect
+import logging
+import re
+import uuid
+from pathlib import Path
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import FileResponse
+
+from app.images.comfyui import ComfyUIConnectionError, ComfyUIError
+from app.images.vram import VRAMBusyError, release_comfyui_memory_before_chat
+from app.llm.ollama import OllamaConnectionError, OllamaError
+from app.prompts import (
+    build_scene_image_prompt_messages,
+    finalize_scene_prompt,
+    multi_person_negative_prompt,
+    parse_image_prompt_response,
+    scene_person_count,
+)
+from app.routes.common import message_json, resolve_model
+from app.schemas import GenerateImageRequest
+from app.storage import MessageNotFoundError, StoryNotFoundError
+
+router = APIRouter()
+DEFAULT_NEGATIVE_PROMPT = "blurry, low quality, deformed, extra limbs, text, watermark, signature"
+# Keeps the prompt reply short and discourages repetition loops.
+IMAGE_PROMPT_OPTIONS = {"num_predict": 220, "repeat_penalty": 1.2, "temperature": 0.6}
+logger = logging.getLogger(__name__)
+
+
+def is_repeat_abort(exc):
+    # True for the Ollama 'prediction aborted, token repeat limit reached' error.
+    # Ollama's strict JSON grammar can trap some models in a whitespace/token
+    # repeat loop until generation is aborted with HTTP 500.
+    text = str(exc).lower()
+    return "token repeat limit" in text or "prediction aborted" in text
+
+
+def _setting(settings, name, default):
+    value = getattr(settings, name, default)
+    return default if value is None or value == "" else value
+
+
+IMAGE_FILENAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.png$")
+
+
+def _supports_keyword(method, name: str) -> bool:
+    try:
+        parameters = inspect.signature(method).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(
+        (
+            parameter.name == name
+            and parameter.kind is not inspect.Parameter.POSITIONAL_ONLY
+        )
+        or parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters
+    )
+
+
+@router.get("/api/images/health")
+def image_health(http_request: Request) -> dict:
+    settings = http_request.app.state.settings
+    configured_checkpoint = settings.comfyui_checkpoint.strip()
+    try:
+        http_request.app.state.comfyui_client.health()
+        checkpoints = http_request.app.state.comfyui_client.list_checkpoints()
+        return {
+            "available": True,
+            "url": settings.comfyui_url,
+            "checkpoints": checkpoints,
+            "selected_checkpoint": configured_checkpoint or (checkpoints[0] if checkpoints else ""),
+            "error": None,
+        }
+    except Exception as exc:
+        return {
+            "available": False,
+            "url": settings.comfyui_url,
+            "checkpoints": [],
+            "selected_checkpoint": configured_checkpoint,
+            "error": str(exc) or "ComfyUI is unavailable",
+        }
+
+
+@router.get("/api/images/progress")
+def image_progress(http_request: Request) -> dict:
+    return http_request.app.state.image_progress.snapshot()
+
+
+@router.post("/api/stories/{story_id}/messages/{message_id}/image")
+def generate_message_image(
+    http_request: Request,
+    story_id: int,
+    message_id: int,
+    request: GenerateImageRequest | None = None,
+) -> dict:
+    app = http_request.app
+    store = app.state.story_store
+    try:
+        story = store.get_story(story_id)
+        messages = store.list_messages(story_id)
+    except StoryNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    target_index = next((index for index, message in enumerate(messages) if message.id == message_id), None)
+    if target_index is None:
+        raise HTTPException(status_code=404, detail=f"Message {message_id} not found in story {story_id}")
+    target_message = messages[target_index]
+
+    used_model = resolve_model(
+        request.model if request else None,
+        story.model,
+        app.state.settings.ollama_model,
+    )
+    if not used_model:
+        try:
+            installed_models = app.state.ollama_client.list_models()
+        except OllamaConnectionError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except OllamaError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        used_model = installed_models[0].strip() if installed_models else ""
+    if not used_model:
+        raise HTTPException(
+            status_code=400,
+            detail="No model specified. Set a model for the story or OLLAMA_MODEL.",
+        )
+
+    progress = app.state.image_progress
+    progress_token = progress.begin(story_id, message_id)
+    if progress_token is None:
+        raise HTTPException(status_code=409, detail="Another image generation job is already running")
+
+    try:
+        # A previous photo may have left ComfyUI's checkpoint in VRAM; free it so
+        # Ollama has the full GPU while it writes the image prompt.
+        release_comfyui_memory_before_chat(app.state)
+        fallback_reason = None
+        fallback_reply_preview = None
+
+        recent_messages = messages[max(0, target_index - 5) : target_index + 1]
+        recent_context = messages[max(0, target_index - 5) : target_index]
+        characters = store.list_characters(story_id)
+        prompt_messages = build_scene_image_prompt_messages(
+            story,
+            characters,
+            recent_messages,
+            target_message,
+        )
+        try:
+            reply = app.state.ollama_client.chat(
+                model=used_model,
+                messages=prompt_messages,
+                format="json",
+                options=dict(IMAGE_PROMPT_OPTIONS),
+            )
+        except OllamaConnectionError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except OllamaError as exc:
+            if not is_repeat_abort(exc):
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
+            # Retry once without the JSON grammar. If that also fails, draw from
+            # the scene fallback prompt instead of failing the photo.
+            logger.warning(
+                "Image prompt generation hit Ollama repeat abort (%s); retrying without JSON format",
+                exc,
+            )
+            try:
+                reply = app.state.ollama_client.chat(
+                    model=used_model,
+                    messages=prompt_messages,
+                    options=dict(IMAGE_PROMPT_OPTIONS),
+                )
+            except OllamaConnectionError as retry_exc:
+                raise HTTPException(status_code=503, detail=str(retry_exc)) from retry_exc
+            except OllamaError as retry_exc:
+                if not is_repeat_abort(retry_exc):
+                    raise HTTPException(status_code=502, detail=str(retry_exc)) from retry_exc
+                logger.warning(
+                    "Image prompt retry also hit Ollama repeat abort (%s); using the scene fallback prompt",
+                    retry_exc,
+                )
+                reply = ""
+                fallback_reason = "both Ollama prompt attempts aborted"
+                fallback_reply_preview = "<no reply>"
+
+        generated = parse_image_prompt_response(reply)
+        positive = generated.get("positive_prompt") if generated else None
+        negative = generated.get("negative_prompt") if generated else None
+        if isinstance(positive, str) and positive.strip():
+            from_model = True
+            positive_prompt = positive.strip()
+            negative_prompt = negative.strip() if isinstance(negative, str) else DEFAULT_NEGATIVE_PROMPT
+        else:
+            from_model = False
+            reason = fallback_reason or "Ollama reply was empty or unusable"
+            preview = fallback_reply_preview
+            if preview is None:
+                preview = reply if isinstance(reply, str) else str(reply)
+            logger.warning(
+                "Using scene fallback prompt (%s); Ollama reply preview: %r",
+                reason,
+                preview[:200],
+            )
+            positive_prompt = target_message.content.strip()
+            negative_prompt = DEFAULT_NEGATIVE_PROMPT
+        positive_prompt = finalize_scene_prompt(
+            positive_prompt,
+            story,
+            characters,
+            target_message,
+            from_model=from_model,
+            recent_messages=recent_context,
+        )
+
+        if scene_person_count(target_message.content, positive_prompt, characters) >= 2:
+            negative_prompt = multi_person_negative_prompt(negative_prompt)
+
+        checkpoint = resolve_model(
+            request.checkpoint if request else None,
+            app.state.settings.comfyui_checkpoint,
+        ) or None
+        settings = app.state.settings
+        width = request.width if request and request.width is not None else _setting(settings, "comfyui_width", 768)
+        height = request.height if request and request.height is not None else _setting(settings, "comfyui_height", 768)
+        steps = request.steps if request and request.steps is not None else _setting(settings, "comfyui_steps", 20)
+        cfg = request.cfg if request and request.cfg is not None else _setting(settings, "comfyui_cfg", 7.0)
+        sampler_name = (
+            request.sampler_name
+            if request and request.sampler_name
+            else _setting(settings, "comfyui_sampler", "euler")
+        )
+        scheduler = (
+            request.scheduler
+            if request and request.scheduler
+            else _setting(settings, "comfyui_scheduler", "normal")
+        )
+
+        def run_comfyui() -> bytes:
+            progress.set_stage(progress_token, "rendering", total_steps=steps)
+            generate_image = app.state.comfyui_client.generate_image
+            generate_options = {
+                "checkpoint": checkpoint,
+                "width": width,
+                "height": height,
+                "steps": steps,
+                "cfg": cfg,
+                "sampler_name": sampler_name,
+                "scheduler": scheduler,
+            }
+            if _supports_keyword(generate_image, "progress_callback"):
+                generate_options["progress_callback"] = (
+                    lambda step, total: progress.set_render_step(progress_token, step, total)
+                )
+            return generate_image(positive_prompt, negative_prompt, **generate_options)
+
+        progress.set_stage(progress_token, "unloading")
+        try:
+            png_bytes = app.state.vram_manager.run_image_job(
+                app.state.ollama_client,
+                used_model,
+                run_comfyui,
+                comfyui_client=app.state.comfyui_client,
+            )
+        except VRAMBusyError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ComfyUIConnectionError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=f"ComfyUI is not reachable at {app.state.settings.comfyui_url}: {exc}",
+            ) from exc
+        except ComfyUIError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+        progress.set_stage(progress_token, "saving")
+        images_dir = Path(app.state.settings.images_dir)
+        images_dir.mkdir(parents=True, exist_ok=True)
+        filename = f"story_{story_id}_msg_{message_id}_{uuid.uuid4().hex[:8]}.png"
+        (images_dir / filename).write_bytes(png_bytes)
+        try:
+            saved_message = store.set_message_image(
+                story_id, message_id, filename, image_prompt=positive_prompt
+            )
+        except (StoryNotFoundError, MessageNotFoundError) as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {
+            "message": message_json(saved_message),
+            "image_url": f"/api/images/{filename}",
+            "positive_prompt": positive_prompt,
+            "negative_prompt": negative_prompt,
+        }
+    finally:
+        progress.finish(progress_token)
+
+
+@router.get("/api/images/{filename}")
+def serve_image(http_request: Request, filename: str):
+    if ".." in filename or not IMAGE_FILENAME.fullmatch(filename):
+        raise HTTPException(status_code=400, detail="Invalid image filename")
+    image_root = Path(http_request.app.state.settings.images_dir).resolve()
+    image_path = (image_root / filename).resolve()
+    if not image_path.is_relative_to(image_root):
+        raise HTTPException(status_code=400, detail="Invalid image filename")
+    if not image_path.is_file():
+        raise HTTPException(status_code=404, detail="Image not found")
+    return FileResponse(image_path, media_type="image/png")

@@ -43,9 +43,27 @@ cd jiraiya-sense
 It checks for Git, Python 3.10+, and Ollama and installs any that are missing
 with `winget`. It then creates `.venv`, installs `requirements.txt`, and
 reports your NVIDIA GPU. If Ollama has no models yet, it pulls the default
-roleplay model (`hf.co/bartowski/MN-12B-Mag-Mell-R1-GGUF:Q4_K_M`). Finally it
-runs the environment check and the test suite, and prints the server start
+roleplay model (`hf.co/bartowski/MN-12B-Mag-Mell-R1-GGUF:Q4_K_M`). It then
+installs ComfyUI v0.49.0 Windows portable (the `cu126` build, which supports
+GTX 10-series cards) to `%USERPROFILE%\ComfyUI_windows_portable` and downloads
+the default unfiltered SDXL checkpoint
+(`lustifySDXLNSFWSFW_v20.safetensors`, about 6.9 GB) into its
+`ComfyUI\models\checkpoints` folder. Large downloads use `curl.exe` with
+resume, so if one is interrupted, run `setup.bat` again to continue. Finally
+it runs the environment check and the test suite, and prints the start
 command and the phone URL.
+
+Setup options for ComfyUI:
+
+```bat
+cd jiraiya-sense
+.\setup.bat -SkipComfyUI
+.\setup.bat -ComfyUIPath "D:\AI\ComfyUI_windows_portable"
+```
+
+On GTX 10-series (Pascal) GPUs, do not run
+`update_comfyui_and_python_dependencies.bat` inside the ComfyUI folder;
+newer PyTorch builds drop GTX 10-series support.
 
 To skip downloading the default model:
 
@@ -104,6 +122,16 @@ Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
 ```
 
 ## Run
+
+Start ComfyUI (in its own window, if it is not already running) and the
+server together:
+
+```bat
+cd jiraiya-sense
+.\start.bat
+```
+
+Or start only the server:
 
 ```bat
 cd jiraiya-sense
