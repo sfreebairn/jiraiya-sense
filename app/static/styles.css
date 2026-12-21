@@ -788,3 +788,26 @@ select:focus-visible {
     padding-left: max(1.5rem, calc((100% - 58rem) / 2));
   }
 }
+
+.lightbox-caption {
+  position: absolute;
+  left: 50%;
+  bottom: max(0.75rem, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  max-width: min(92vw, 48rem);
+  max-height: 25vh;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0.4rem 0.7rem;
+  border-radius: 0.5rem;
+  background: rgb(0 0 0 / 55%);
+  color: rgb(255 255 255 / 72%);
+  font-size: 0.75rem;
+  line-height: 1.35;
+  text-align: center;
+  pointer-events: none;
+}
+
+.lightbox-caption[hidden] {
+  display: none;
+}

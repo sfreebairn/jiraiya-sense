@@ -11,15 +11,21 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 
 from app.images.comfyui import ComfyUIConnectionError, ComfyUIError
-from app.images.vram import VRAMBusyError
+from app.images.vram import VRAMBusyError, release_comfyui_memory_before_chat
 from app.llm.ollama import OllamaConnectionError, OllamaError
-from app.prompts import build_scene_image_prompt_messages, parse_json_object
+from app.prompts import (
+    build_scene_image_prompt_messages,
+    finalize_scene_prompt,
+    parse_json_object,
+)
 from app.routes.common import resolve_model
 from app.schemas import GenerateImageRequest
 from app.storage import MessageNotFoundError, StoryNotFoundError
 
 router = APIRouter()
 DEFAULT_NEGATIVE_PROMPT = "blurry, low quality, deformed, extra limbs, text, watermark, signature"
+# Keeps the JSON prompt reply short and discourages repetition loops.
+IMAGE_PROMPT_OPTIONS = {"num_predict": 400, "repeat_penalty": 1.15, "temperature": 0.6}
 IMAGE_FILENAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.png$")
 
 
@@ -85,6 +91,10 @@ def generate_message_image(
             detail="No model specified. Set a model for the story or OLLAMA_MODEL.",
         )
 
+    # A previous photo may have left ComfyUI's checkpoint in VRAM; free it so
+    # Ollama has the full GPU while it writes the image prompt.
+    release_comfyui_memory_before_chat(app.state)
+
     recent_messages = messages[max(0, target_index - 5) : target_index + 1]
     prompt_messages = build_scene_image_prompt_messages(
         story,
@@ -97,6 +107,7 @@ def generate_message_image(
             model=used_model,
             messages=prompt_messages,
             format="json",
+            options=dict(IMAGE_PROMPT_OPTIONS),
         )
     except OllamaConnectionError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -106,21 +117,22 @@ def generate_message_image(
     generated = parse_json_object(reply)
     positive = generated.get("positive_prompt") if generated else None
     negative = generated.get("negative_prompt") if generated else None
+    characters = store.list_characters(story_id)
     if isinstance(positive, str) and positive.strip():
+        from_model = True
         positive_prompt = positive.strip()
         negative_prompt = negative.strip() if isinstance(negative, str) else DEFAULT_NEGATIVE_PROMPT
     else:
-        appearances = [character.appearance.strip() for character in store.list_characters(story_id) if character.appearance.strip()]
-        positive_prompt = ", ".join(
-            part
-            for part in (
-                target_message.content.strip(),
-                story.style.strip(),
-                ", ".join(appearances),
-            )
-            if part
-        )
+        from_model = False
+        positive_prompt = target_message.content.strip()
         negative_prompt = DEFAULT_NEGATIVE_PROMPT
+    positive_prompt = finalize_scene_prompt(
+        positive_prompt,
+        story,
+        characters,
+        target_message,
+        from_model=from_model,
+    )
 
     checkpoint = resolve_model(
         request.checkpoint if request else None,
@@ -144,7 +156,10 @@ def generate_message_image(
 
     try:
         png_bytes = app.state.vram_manager.run_image_job(
-            app.state.ollama_client, used_model, run_comfyui
+            app.state.ollama_client,
+            used_model,
+            run_comfyui,
+            comfyui_client=app.state.comfyui_client,
         )
     except VRAMBusyError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

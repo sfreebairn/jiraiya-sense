@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 import random
 import time
 
 import httpx
+
+logger = logging.getLogger(__name__)
 
 
 class ComfyUIError(Exception):
@@ -166,3 +169,27 @@ class ComfyUIClient:
             if remaining <= 0:
                 raise ComfyUIError("ComfyUI image generation timed out")
             time.sleep(min(self.poll_interval, remaining))
+
+    def free_memory(self) -> bool:
+        """Ask ComfyUI to unload its models and free VRAM (POST /free).
+
+        Best effort: returns True when ComfyUI accepted the request and False
+        (after logging) when ComfyUI is stopped, unreachable, or errors, so
+        callers such as chat never fail because of this cleanup.
+        """
+        try:
+            with httpx.Client(timeout=10.0, transport=self.transport) as client:
+                response = client.post(
+                    f"{self.base_url}/free",
+                    json={"unload_models": True, "free_memory": True},
+                )
+        except Exception as exc:  # ComfyUI not running, timeouts, etc.
+            logger.info("ComfyUI memory release skipped: %s", exc)
+            return False
+        if not 200 <= response.status_code < 300:
+            logger.info(
+                "ComfyUI memory release skipped: HTTP %s", response.status_code
+            )
+            return False
+        return True
+

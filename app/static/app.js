@@ -58,6 +58,7 @@
     editingCharacterId: null,
     sending: false,
     generatingImage: false,
+    imagePrompts: {},
     preferredModel: "",
   };
 
@@ -169,6 +170,7 @@
           image.loading = "lazy";
           image.addEventListener("click", () => {
             elements.lightboxImage.src = image.src;
+            showLightboxCaption(imagePromptFor(image.src));
             elements.imageLightbox.hidden = false;
           });
           bubble.append(image);
@@ -213,6 +215,9 @@
           body: "{}",
         },
       );
+      if (data.image_url && typeof data.positive_prompt === "string") {
+        rememberImagePrompt(data.image_url, data.positive_prompt);
+      }
       if (state.story && state.story.id === message.story_id) {
         const messageIndex = state.messages.findIndex((item) => item.id === message.id);
         if (messageIndex !== -1) {
@@ -240,9 +245,56 @@
     }
   }
 
+  // Positive prompts used for generated photos, keyed by image URL, so the
+  // lightbox can show what ComfyUI was asked to draw. Kept in this browser.
+  const IMAGE_PROMPT_STORAGE_PREFIX = "jiraiya-sense:image-prompt:";
+
+  function rememberImagePrompt(imageUrl, prompt) {
+    const key = imageKey(imageUrl);
+    state.imagePrompts[key] = prompt;
+    try {
+      window.localStorage.setItem(IMAGE_PROMPT_STORAGE_PREFIX + key, prompt);
+    } catch (error) {
+      // Storage may be unavailable (private mode); the in-memory copy still works.
+    }
+  }
+
+  function imagePromptFor(imageUrl) {
+    const key = imageKey(imageUrl);
+    if (state.imagePrompts[key]) {
+      return state.imagePrompts[key];
+    }
+    try {
+      return window.localStorage.getItem(IMAGE_PROMPT_STORAGE_PREFIX + key) || "";
+    } catch (error) {
+      return "";
+    }
+  }
+
+  function imageKey(imageUrl) {
+    try {
+      return new URL(imageUrl, window.location.href).pathname;
+    } catch (error) {
+      return String(imageUrl);
+    }
+  }
+
+  function showLightboxCaption(prompt) {
+    let caption = document.getElementById("lightbox-caption");
+    if (!caption) {
+      caption = document.createElement("p");
+      caption.id = "lightbox-caption";
+      caption.className = "lightbox-caption";
+      elements.imageLightbox.append(caption);
+    }
+    caption.textContent = prompt ? `Prompt: ${prompt}` : "";
+    caption.hidden = !prompt;
+  }
+
   function closeLightbox() {
     elements.imageLightbox.hidden = true;
     elements.lightboxImage.src = "";
+    showLightboxCaption("");
   }
 
   async function openStory(storyId) {

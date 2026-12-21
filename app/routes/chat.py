@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from app import __version__
+from app.images.vram import release_comfyui_memory_before_chat
 from app.llm.ollama import OllamaConnectionError, OllamaError
 from app.prompts import build_story_messages
 from app.routes.common import resolve_model, story_json
@@ -56,6 +57,7 @@ def chat(http_request: Request, request: ChatRequest) -> dict:
         {"role": message.role, "content": message.content}
         for message in request.messages
     ]
+    release_comfyui_memory_before_chat(http_request.app.state)
 
     try:
         reply = http_request.app.state.ollama_client.chat(
@@ -93,6 +95,7 @@ def send_story_message(http_request: Request, story_id: int, request: StoryMessa
         )
 
     ollama_messages = build_story_messages(store, story, request.content)
+    release_comfyui_memory_before_chat(http_request.app.state)
 
     try:
         reply = http_request.app.state.ollama_client.chat(
@@ -141,6 +144,7 @@ def stream_story_message(http_request: Request, story_id: int, request: StoryMes
         )
 
     ollama_messages = build_story_messages(store, story, request.content)
+    release_comfyui_memory_before_chat(http_request.app.state)
 
     def sse_event(name: str, data: dict) -> str:
         return f"event: {name}\ndata: {json.dumps(data)}\n\n"
