@@ -8,16 +8,23 @@
     this window. Press Ctrl+C to stop the server. Written for Windows
     PowerShell 5.1.
 
+    Before the server starts, COMFYUI_CHECKPOINT is set to
+    lustifySDXLNSFWSFW_v20.safetensors unless COMFYUI_CHECKPOINT is already set
+    (for example by a user environment variable). Pass -CheckpointFile to use a
+    different checkpoint, which overrides COMFYUI_CHECKPOINT.
+
 .EXAMPLE
     .\start.bat
     .\start.bat -SkipComfyUI
     .\start.bat -ComfyUIPath "D:\AI\ComfyUI_windows_portable"
+    .\start.bat -CheckpointFile "other_sdxl_model.safetensors"
 #>
 [CmdletBinding()]
 param(
     [string]$ComfyUIPath = "",
     [switch]$SkipComfyUI,
-    [int]$Port = 8000
+    [int]$Port = 8000,
+    [string]$CheckpointFile = "lustifySDXLNSFWSFW_v20.safetensors"
 )
 
 $ErrorActionPreference = "Continue"
@@ -96,6 +103,21 @@ if (-not (Test-Path -LiteralPath $VenvPython)) {
     Write-Host "[FAIL] $VenvPython is missing. Run .\setup.bat first." -ForegroundColor Red
     exit 1
 }
+
+# Pin the image checkpoint so a shared ComfyUI folder that also holds other
+# projects' checkpoints (sorted first alphabetically) does not get picked.
+if ($PSBoundParameters.ContainsKey("CheckpointFile") -and -not [string]::IsNullOrWhiteSpace($CheckpointFile)) {
+    $env:COMFYUI_CHECKPOINT = $CheckpointFile.Trim()
+} elseif ([string]::IsNullOrWhiteSpace($env:COMFYUI_CHECKPOINT)) {
+    if ([string]::IsNullOrWhiteSpace($CheckpointFile)) {
+        $env:COMFYUI_CHECKPOINT = "lustifySDXLNSFWSFW_v20.safetensors"
+    } else {
+        $env:COMFYUI_CHECKPOINT = $CheckpointFile.Trim()
+    }
+} else {
+    $env:COMFYUI_CHECKPOINT = $env:COMFYUI_CHECKPOINT.Trim()
+}
+Write-Host "Image checkpoint: $($env:COMFYUI_CHECKPOINT)"
 
 $lanIp = Get-LanIPv4
 Write-Host ""
