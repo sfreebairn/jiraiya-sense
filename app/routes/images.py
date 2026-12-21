@@ -19,6 +19,7 @@ from app.prompts import (
     finalize_scene_prompt,
     multi_person_negative_prompt,
     parse_image_prompt_response,
+    resolve_visible_scene_characters,
     scene_cast_characters,
     scene_person_count,
 )
@@ -69,13 +70,22 @@ def image_health(http_request: Request) -> dict:
     settings = http_request.app.state.settings
     configured_checkpoint = settings.comfyui_checkpoint.strip()
     try:
-        http_request.app.state.comfyui_client.health()
-        checkpoints = http_request.app.state.comfyui_client.list_checkpoints()
+        client = http_request.app.state.comfyui_client
+        client.health()
+        checkpoints = client.list_checkpoints()
+        ip_check = getattr(client, "ip_adapter_available", None)
+        ip_adapter_ok = False
+        if callable(ip_check):
+            try:
+                ip_adapter_ok = bool(ip_check())
+            except Exception:
+                ip_adapter_ok = False
         return {
             "available": True,
             "url": settings.comfyui_url,
             "checkpoints": checkpoints,
             "selected_checkpoint": configured_checkpoint or (checkpoints[0] if checkpoints else ""),
+            "ip_adapter_available": ip_adapter_ok,
             "error": None,
         }
     except Exception as exc:
@@ -84,6 +94,7 @@ def image_health(http_request: Request) -> dict:
             "url": settings.comfyui_url,
             "checkpoints": [],
             "selected_checkpoint": configured_checkpoint,
+            "ip_adapter_available": False,
             "error": str(exc) or "ComfyUI is unavailable",
         }
 
@@ -146,11 +157,17 @@ def generate_message_image(
         recent_messages = messages[max(0, target_index - 5) : target_index + 1]
         recent_context = messages[max(0, target_index - 5) : target_index]
         characters = store.list_characters(story_id)
+        player_character_ids = {
+            character.id
+            for character in characters
+            if store.get_character_role(character.id).strip()
+        }
         prompt_messages = build_scene_image_prompt_messages(
             story,
             characters,
             recent_messages,
             target_message,
+            player_character_ids=player_character_ids,
         )
         try:
             reply = app.state.ollama_client.chat(
@@ -209,16 +226,38 @@ def generate_message_image(
             )
             positive_prompt = target_message.content.strip()
             negative_prompt = DEFAULT_NEGATIVE_PROMPT
+        candidate_characters = scene_cast_characters(
+            characters,
+            target_message,
+            recent_messages,
+            player_character_ids=player_character_ids,
+        )
+        visible_characters = resolve_visible_scene_characters(
+            candidate_characters,
+            generated,
+            positive_prompt,
+            from_model=from_model,
+            player_character_ids=player_character_ids,
+        )
         positive_prompt = finalize_scene_prompt(
             positive_prompt,
             story,
-            characters,
+            visible_characters,
             target_message,
             from_model=from_model,
             recent_messages=recent_context,
+            player_character_ids=player_character_ids,
         )
 
-        if scene_person_count(target_message.content, positive_prompt, characters) >= 2:
+        if (
+            scene_person_count(
+                target_message.content,
+                positive_prompt,
+                visible_characters,
+                player_character_ids=player_character_ids,
+            )
+            >= 2
+        ):
             negative_prompt = multi_person_negative_prompt(negative_prompt)
 
         checkpoint = resolve_model(
@@ -241,6 +280,12 @@ def generate_message_image(
             else _setting(settings, "comfyui_scheduler", "normal")
         )
 
+        ip_adapter_result: dict[str, object] = {
+            "used": [],
+            "skipped": [],
+            "status": "no_portraits",
+        }
+
         def run_comfyui() -> bytes:
             progress.set_stage(progress_token, "rendering", total_steps=steps)
             client = app.state.comfyui_client
@@ -259,44 +304,74 @@ def generate_message_image(
                     lambda step, total: progress.set_render_step(progress_token, step, total)
                 )
 
-            if _supports_keyword(generate_image, "reference_images"):
+            image_root = Path(app.state.settings.images_dir).resolve()
+            portrait_entries: list[tuple[str, Path]] = []
+            for character in visible_characters:
+                ref = getattr(character, "reference_image_path", None)
+                if not ref or not IMAGE_FILENAME.fullmatch(ref):
+                    continue
+                candidate = (image_root / ref).resolve()
+                if candidate.is_relative_to(image_root) and candidate.is_file():
+                    portrait_entries.append((character.name, candidate))
+
+            if portrait_entries:
+                portrait_names = [name for name, _ in portrait_entries]
                 ip_adapter_available = getattr(client, "ip_adapter_available", None)
                 upload_image = getattr(client, "upload_image", None)
-                if callable(ip_adapter_available) and callable(upload_image):
-                    scene_characters = scene_cast_characters(
-                        characters, target_message, recent_messages
-                    )
-                    image_root = Path(app.state.settings.images_dir).resolve()
-                    portrait_paths: list[Path] = []
-                    for character in scene_characters:
-                        ref = getattr(character, "reference_image_path", None)
-                        if not ref or not IMAGE_FILENAME.fullmatch(ref):
-                            continue
-                        candidate = (image_root / ref).resolve()
-                        if candidate.is_relative_to(image_root) and candidate.is_file():
-                            portrait_paths.append(candidate)
-                    if portrait_paths:
-                        available = False
+                if not (
+                    _supports_keyword(generate_image, "reference_images")
+                    and callable(ip_adapter_available)
+                    and callable(upload_image)
+                ):
+                    ip_adapter_result["status"] = "unavailable"
+                    ip_adapter_result["skipped"] = portrait_names
+                else:
+                    available = False
+                    check_failed = False
+                    try:
+                        available = bool(ip_adapter_available())
+                    except Exception as exc:
+                        check_failed = True
+                        logger.warning(
+                            "IP-Adapter availability check failed; falling back to text-only generation: %s",
+                            exc,
+                        )
+                    if check_failed:
+                        ip_adapter_result["status"] = "check_failed"
+                        ip_adapter_result["skipped"] = portrait_names
+                    elif not available:
+                        logger.warning(
+                            "Reference portrait(s) for %s skipped because ComfyUI IP-Adapter nodes "
+                            "(IPAdapterUnifiedLoader / IPAdapterAdvanced) are not available; "
+                            "run setup.bat and restart ComfyUI",
+                            ", ".join(portrait_names),
+                        )
+                        ip_adapter_result["status"] = "unavailable"
+                        ip_adapter_result["skipped"] = portrait_names
+                    else:
+                        uploaded_refs: list[str] = []
                         try:
-                            available = bool(ip_adapter_available())
+                            for _, portrait_path in portrait_entries:
+                                uploaded_refs.append(upload_image(portrait_path))
                         except Exception as exc:
                             logger.warning(
-                                "IP-Adapter availability check failed; falling back to text-only generation: %s",
+                                "Portrait upload for IP-Adapter failed; falling back to text-only generation: %s",
                                 exc,
                             )
-                        if available:
-                            uploaded_refs: list[str] = []
-                            try:
-                                for portrait_path in portrait_paths:
-                                    uploaded_refs.append(upload_image(portrait_path))
-                            except Exception as exc:
-                                logger.warning(
-                                    "Portrait upload for IP-Adapter failed; falling back to text-only generation: %s",
-                                    exc,
-                                )
-                                uploaded_refs = []
-                            if uploaded_refs:
-                                generate_options["reference_images"] = uploaded_refs
+                            uploaded_refs = []
+                        if uploaded_refs:
+                            generate_options["reference_images"] = uploaded_refs
+                            ip_adapter_result["status"] = "used"
+                            ip_adapter_result["used"] = portrait_names
+                            logger.info(
+                                "Using IP-Adapter reference portrait(s) for story %s message %s: %s",
+                                story_id,
+                                message_id,
+                                ", ".join(portrait_names),
+                            )
+                        else:
+                            ip_adapter_result["status"] = "upload_failed"
+                            ip_adapter_result["skipped"] = portrait_names
 
             return generate_image(positive_prompt, negative_prompt, **generate_options)
 
@@ -323,9 +398,16 @@ def generate_message_image(
         images_dir.mkdir(parents=True, exist_ok=True)
         filename = f"story_{story_id}_msg_{message_id}_{uuid.uuid4().hex[:8]}.png"
         (images_dir / filename).write_bytes(png_bytes)
+        used_references = list(ip_adapter_result["used"])
+        skipped_references = list(ip_adapter_result["skipped"])
+        saved_references = ", ".join(used_references) if used_references else None
         try:
             saved_message = store.set_message_image(
-                story_id, message_id, filename, image_prompt=positive_prompt
+                story_id,
+                message_id,
+                filename,
+                image_prompt=positive_prompt,
+                image_references=saved_references,
             )
         except (StoryNotFoundError, MessageNotFoundError) as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -334,6 +416,10 @@ def generate_message_image(
             "image_url": f"/api/images/{filename}",
             "positive_prompt": positive_prompt,
             "negative_prompt": negative_prompt,
+            "reference_characters": used_references,
+            "ip_adapter_used": bool(used_references),
+            "ip_adapter_status": ip_adapter_result["status"],
+            "skipped_reference_characters": skipped_references,
         }
     finally:
         progress.finish(progress_token)

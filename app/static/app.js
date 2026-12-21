@@ -73,11 +73,14 @@
     sending: false,
     generatingImage: false,
     imagePrompts: {},
+    imageReferences: {},
     preferredModel: "",
     playerProfile: null,
   };
 
   let lastTranscriptScrollTop = 0;
+  let lastTranscriptClientHeight = 0;
+  let headingToggleLockUntil = 0;
   let formSessionDefaultStyle = elements.styleSelect.value;
 
   function showError(message) {
@@ -183,12 +186,23 @@
             : `/api/images/${encodeURIComponent(message.image_path)}`;
           image.alt = "Generated scene illustration";
           image.loading = "lazy";
+          const refInfo = imageReferencesFor(image.src, message);
           image.addEventListener("click", () => {
             elements.lightboxImage.src = image.src;
-            showLightboxCaption(imagePromptFor(image.src, message));
+            showLightboxCaption(imagePromptFor(image.src, message), refInfo);
             elements.imageLightbox.hidden = false;
           });
           bubble.append(image);
+
+          const refNote = formatImageReferencesNote(refInfo);
+          if (refNote) {
+            const note = document.createElement("p");
+            note.className = refNote.warning
+              ? "message-image-references is-warning"
+              : "message-image-references";
+            note.textContent = refNote.text;
+            bubble.append(note);
+          }
         }
 
         const photoButton = document.createElement("button");
@@ -275,6 +289,20 @@
       if (data.image_url && typeof data.positive_prompt === "string") {
         rememberImagePrompt(data.image_url, data.positive_prompt);
       }
+      if (data.image_url) {
+        rememberImageReferences(data.image_url, {
+          characters: Array.isArray(data.reference_characters)
+            ? data.reference_characters
+            : [],
+          skipped: Array.isArray(data.skipped_reference_characters)
+            ? data.skipped_reference_characters
+            : [],
+          status:
+            typeof data.ip_adapter_status === "string"
+              ? data.ip_adapter_status
+              : "",
+        });
+      }
       if (state.story && state.story.id === message.story_id) {
         const messageIndex = state.messages.findIndex((item) => item.id === message.id);
         if (messageIndex !== -1) {
@@ -306,6 +334,76 @@
   // Positive prompts used for generated photos, keyed by image URL, so the
   // lightbox can show what ComfyUI was asked to draw. Kept in this browser.
   const IMAGE_PROMPT_STORAGE_PREFIX = "jiraiya-sense:image-prompt:";
+  const IMAGE_REF_STORAGE_PREFIX = "jiraiya-sense:image-references:";
+
+  function rememberImageReferences(imageUrl, info) {
+    const key = imageKey(imageUrl);
+    state.imageReferences[key] = info;
+    try {
+      window.localStorage.setItem(
+        IMAGE_REF_STORAGE_PREFIX + key,
+        JSON.stringify(info),
+      );
+    } catch (error) {
+      // Storage may be unavailable (private mode); the in-memory copy still works.
+    }
+  }
+
+  function imageReferencesFor(imageUrl, message) {
+    if (
+      message &&
+      typeof message.image_references === "string" &&
+      message.image_references.trim()
+    ) {
+      const characters = message.image_references
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean);
+      if (characters.length > 0) {
+        return { characters, skipped: [], status: "used" };
+      }
+    }
+    const key = imageKey(imageUrl);
+    if (state.imageReferences[key]) {
+      return state.imageReferences[key];
+    }
+    try {
+      const raw = window.localStorage.getItem(IMAGE_REF_STORAGE_PREFIX + key);
+      if (raw) {
+        return JSON.parse(raw);
+      }
+    } catch (error) {
+      return null;
+    }
+    return null;
+  }
+
+  function formatImageReferencesNote(refInfo) {
+    if (!refInfo) {
+      return null;
+    }
+    const used = Array.isArray(refInfo.characters)
+      ? refInfo.characters.filter(Boolean)
+      : [];
+    if (used.length > 0) {
+      const label = used.length === 1 ? "Reference portrait" : "Reference portraits";
+      return { text: `${label}: ${used.join(", ")}`, warning: false };
+    }
+    const skipped = Array.isArray(refInfo.skipped)
+      ? refInfo.skipped.filter(Boolean)
+      : [];
+    if (skipped.length > 0) {
+      const reason =
+        refInfo.status === "unavailable"
+          ? "IP-Adapter not loaded in ComfyUI"
+          : "IP-Adapter fallback";
+      return {
+        text: `Reference portrait skipped (${reason}): ${skipped.join(", ")}`,
+        warning: true,
+      };
+    }
+    return null;
+  }
 
   function rememberImagePrompt(imageUrl, prompt) {
     const key = imageKey(imageUrl);
@@ -346,7 +444,7 @@
     }
   }
 
-  function showLightboxCaption(prompt) {
+  function showLightboxCaption(prompt, refInfo) {
     let caption = document.getElementById("lightbox-caption");
     if (!caption) {
       caption = document.createElement("p");
@@ -354,8 +452,16 @@
       caption.className = "lightbox-caption";
       elements.imageLightbox.append(caption);
     }
-    caption.textContent = prompt ? `Prompt: ${prompt}` : "";
-    caption.hidden = !prompt;
+    const parts = [];
+    const refNote = formatImageReferencesNote(refInfo);
+    if (refNote) {
+      parts.push(refNote.text);
+    }
+    if (prompt) {
+      parts.push(`Prompt: ${prompt}`);
+    }
+    caption.textContent = parts.join(" — ");
+    caption.hidden = parts.length === 0;
   }
 
   function closeLightbox() {
@@ -1369,6 +1475,9 @@
     if (!elements.storyDetailsPanel.hidden || !elements.newStoryForm.hidden) {
       shouldHide = false;
     }
+    const wasHidden = Boolean(
+      elements.chatHeading && elements.chatHeading.classList.contains("is-hidden"),
+    );
     if (elements.chatHeading) {
       elements.chatHeading.classList.toggle("is-hidden", shouldHide);
     }
@@ -1376,6 +1485,11 @@
     // the Stories strip (CSS scopes this to max-width: 799px).
     if (elements.appShell) {
       elements.appShell.classList.toggle("chrome-hidden", shouldHide);
+    }
+    if (wasHidden !== shouldHide) {
+      // Ignore layout-driven scrollTop clamping while the 180ms header
+      // transition resizes the transcript viewport.
+      headingToggleLockUntil = Date.now() + 280;
     }
   }
 
@@ -1387,26 +1501,42 @@
     elements.transcript.scrollTop = elements.transcript.scrollHeight;
     elements.transcript.style.scrollBehavior = previousBehavior;
     lastTranscriptScrollTop = Math.max(0, elements.transcript.scrollTop);
+    lastTranscriptClientHeight = elements.transcript.clientHeight;
   }
 
   function revealChatHeading() {
     setChatHeadingHidden(false);
     lastTranscriptScrollTop = Math.max(0, elements.transcript.scrollTop);
+    lastTranscriptClientHeight = elements.transcript.clientHeight;
+  }
+
+  function isHeadingTransitionScroll(clientHeight) {
+    return (
+      Date.now() < headingToggleLockUntil ||
+      (lastTranscriptClientHeight > 0 && clientHeight !== lastTranscriptClientHeight)
+    );
   }
 
   elements.transcript.addEventListener(
     "scroll",
     () => {
       const currentTop = Math.max(0, elements.transcript.scrollTop);
+      const clientHeight = elements.transcript.clientHeight;
+      const maxScroll = elements.transcript.scrollHeight - clientHeight;
       const delta = currentTop - lastTranscriptScrollTop;
-      if (!elements.storyDetailsPanel.hidden || currentTop <= 12) {
+      if (!elements.storyDetailsPanel.hidden) {
         setChatHeadingHidden(false);
-      } else if (delta > 6 && currentTop > 48) {
-        setChatHeadingHidden(true);
-      } else if (delta < -6) {
-        setChatHeadingHidden(false);
+      } else if (!isHeadingTransitionScroll(clientHeight)) {
+        if (currentTop <= 12) {
+          setChatHeadingHidden(false);
+        } else if (delta > 6 && currentTop > 48 && maxScroll > 120) {
+          setChatHeadingHidden(true);
+        } else if (delta < -6) {
+          setChatHeadingHidden(false);
+        }
       }
       lastTranscriptScrollTop = currentTop;
+      lastTranscriptClientHeight = clientHeight;
     },
     { passive: true },
   );

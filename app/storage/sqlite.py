@@ -64,6 +64,7 @@ class Message:
     image_path: str | None
     created_at: str
     image_prompt: str | None = None
+    image_references: str | None = None
 
 
 _UNSET: Any = object()
@@ -112,7 +113,8 @@ class StoryStore:
                     content TEXT NOT NULL,
                     image_path TEXT,
                     created_at TEXT NOT NULL,
-                    image_prompt TEXT
+                    image_prompt TEXT,
+                    image_references TEXT
                 );
 
                 CREATE TABLE IF NOT EXISTS player_profile (
@@ -137,6 +139,8 @@ class StoryStore:
         }
         if "image_prompt" not in columns:
             connection.execute("ALTER TABLE messages ADD COLUMN image_prompt TEXT")
+        if "image_references" not in columns:
+            connection.execute("ALTER TABLE messages ADD COLUMN image_references TEXT")
 
     @staticmethod
     def _migrate_characters(connection: sqlite3.Connection) -> None:
@@ -195,6 +199,9 @@ class StoryStore:
             image_path=row["image_path"],
             created_at=row["created_at"],
             image_prompt=row["image_prompt"] if "image_prompt" in row.keys() else None,
+            image_references=(
+                row["image_references"] if "image_references" in row.keys() else None
+            ),
         )
 
     @staticmethod
@@ -529,21 +536,25 @@ class StoryStore:
         message_id: int,
         image_path: str,
         image_prompt: str | None | Any = _UNSET,
+        image_references: str | None | Any = _UNSET,
     ) -> Message:
-        """Save the generated image filename and, when given, its prompt."""
+        """Save the generated image filename and optional prompt/reference metadata."""
+        assignments = ["image_path = ?"]
+        values: list[Any] = [image_path]
+        if image_prompt is not _UNSET:
+            assignments.append("image_prompt = ?")
+            values.append(image_prompt)
+        if image_references is not _UNSET:
+            assignments.append("image_references = ?")
+            values.append(image_references)
+        values.extend((story_id, message_id))
         with self._connection() as connection:
             self._require_story(connection, story_id)
-            if image_prompt is _UNSET:
-                cursor = connection.execute(
-                    "UPDATE messages SET image_path = ? WHERE story_id = ? AND id = ?",
-                    (image_path, story_id, message_id),
-                )
-            else:
-                cursor = connection.execute(
-                    "UPDATE messages SET image_path = ?, image_prompt = ? "
-                    "WHERE story_id = ? AND id = ?",
-                    (image_path, image_prompt, story_id, message_id),
-                )
+            cursor = connection.execute(
+                f"UPDATE messages SET {', '.join(assignments)} "
+                "WHERE story_id = ? AND id = ?",
+                values,
+            )
             if cursor.rowcount == 0:
                 raise MessageNotFoundError(
                     f"Message {message_id} not found in story {story_id}"

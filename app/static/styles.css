@@ -673,6 +673,17 @@ select:focus-visible {
   cursor: pointer;
 }
 
+.message-image-references {
+  margin: 0.35rem 0 0;
+  color: var(--muted);
+  font-size: 0.78rem;
+  line-height: 1.35;
+}
+
+.message-image-references.is-warning {
+  color: #fbbf24;
+}
+
 .generate-photo-button {
   min-height: 44px;
   margin-top: 0.5rem;

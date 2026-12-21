@@ -390,6 +390,17 @@ class ComfyUIIpAdapterClientTests(unittest.TestCase):
         previous = applies[model_input[0]]["inputs"]["model"]
         self.assertIn(previous[0], applies)
         self.assertNotEqual(previous[0], model_input[0])
+        # Multi-character scenes assign distinct spatial attention masks so
+        # portraits do not blend into a single mashed-up face.
+        masks = [node["inputs"].get("attn_mask") for node in applies.values()]
+        self.assertTrue(all(isinstance(mask, list) for mask in masks))
+        self.assertNotEqual(masks[0], masks[1])
+        self.assertTrue(nodes_of_type(workflow, "SolidMask"))
+        self.assertTrue(nodes_of_type(workflow, "FeatherMask"))
+        self.assertTrue(nodes_of_type(workflow, "MaskComposite"))
+        for node in applies.values():
+            self.assertGreater(node["inputs"]["start_at"], 0.0)
+            self.assertLessEqual(node["inputs"]["weight"], 0.65)
 
     def test_generate_image_uses_ipadapter_workflow_for_references(self):
         generate = self.client.generate_image
@@ -415,10 +426,118 @@ class SceneIpAdapterTests(PortraitApiTestCase):
         filename = self.give_portrait()
         response = self.generate()
         self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
         self.assertEqual(len(self.comfy.uploads), 1)
         self.assertTrue(self.comfy.uploads[0].endswith(filename))
         refs = reference_images_of(self.comfy.generate_calls[-1])
         self.assertEqual(refs, ["uploaded_" + filename])
+        self.assertTrue(data["ip_adapter_used"])
+        self.assertEqual(data["ip_adapter_status"], "used")
+        self.assertEqual(data["reference_characters"], ["Old Bram"])
+        self.assertEqual(data["skipped_reference_characters"], [])
+        self.assertEqual(data["message"]["image_references"], "Old Bram")
+
+    def test_fallback_when_ip_adapter_unavailable_reports_and_logs(self):
+        self.give_portrait()
+        self.comfy.ip_available = False
+        with self.assertLogs("app.routes.images", level="WARNING") as logs:
+            response = self.generate()
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertFalse(data["ip_adapter_used"])
+        self.assertEqual(data["ip_adapter_status"], "unavailable")
+        self.assertEqual(data["reference_characters"], [])
+        self.assertEqual(data["skipped_reference_characters"], ["Old Bram"])
+        self.assertNotIn("image_references", data["message"])
+        joined = "\n".join(logs.output).lower()
+        self.assertIn("old bram", joined)
+        self.assertIn("ip-adapter", joined)
+
+    def test_second_person_scene_includes_player_portrait(self):
+        self.give_portrait()
+        player = self.store.add_character(
+            self.story.id,
+            "Sean Mercer",
+            appearance="short brown hair, grey hoodie",
+            role="Player",
+        )
+        player_file = self.give_portrait(player.id, "portrait_ref_sean.png")
+        msg = self.store.append_message(
+            self.story.id,
+            "assistant",
+            "Old Bram nods at you across the misty pier.",
+        )
+        response = self.client.post(f"/api/stories/{self.story.id}/messages/{msg.id}/image")
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertEqual(data["reference_characters"], ["Old Bram", "Sean Mercer"])
+        refs = reference_images_of(self.comfy.generate_calls[-1])
+        self.assertIn("uploaded_" + player_file, refs)
+
+    def test_first_name_matches_multi_word_character_portrait(self):
+        elena = self.store.add_character(
+            self.story.id,
+            "Elena Vance",
+            appearance="dark bob hair, leather jacket",
+        )
+        elena_file = self.give_portrait(elena.id, "portrait_ref_elena.png")
+        msg = self.store.append_message(
+            self.story.id,
+            "assistant",
+            "Elena steps out of the rain and lowers her umbrella.",
+        )
+        response = self.client.post(f"/api/stories/{self.story.id}/messages/{msg.id}/image")
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertEqual(data["reference_characters"], ["Elena Vance"])
+        refs = reference_images_of(self.comfy.generate_calls[-1])
+        self.assertEqual(refs, ["uploaded_" + elena_file])
+
+    def test_offscreen_rumor_character_excluded_by_visible_characters_and_prompt(self):
+        elena = self.store.add_character(
+            self.story.id, "Elara", appearance="long silver hair, blue eyes, mystical robes"
+        )
+        drago = self.store.add_character(
+            self.story.id, "Drago Darkheart", appearance="dark wizard, black cloak"
+        )
+        orsimer = self.store.add_character(
+            self.story.id, "Orsimer", appearance="muscular bald man, traveling clothes", role="Player"
+        )
+        elena_file = self.give_portrait(elena.id, "portrait_ref_elara.png")
+        drago_file = self.give_portrait(drago.id, "portrait_ref_drago.png")
+        orsimer_file = self.give_portrait(orsimer.id, "portrait_ref_orsimer.png")
+        msg = self.store.append_message(
+            self.story.id,
+            "assistant",
+            "Standing outside your cottage door is Elara. Whispers reach your ears of a dark wizard named Drago Darkheart.",
+        )
+        self.ollama.reply = json.dumps(
+            {
+                "positive_prompt": "watercolor style, medium close up shot, Elara with silver hair facing Orsimer at a cottage doorway",
+                "negative_prompt": "blurry",
+                "visible_characters": ["Elara", "Orsimer"],
+            }
+        )
+        response = self.client.post(f"/api/stories/{self.story.id}/messages/{msg.id}/image")
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertEqual(data["reference_characters"], ["Elara", "Orsimer"])
+        refs = reference_images_of(self.comfy.generate_calls[-1])
+        self.assertIn("uploaded_" + elena_file, refs)
+        self.assertIn("uploaded_" + orsimer_file, refs)
+        self.assertNotIn("uploaded_" + drago_file, refs)
+        prompt_lower = data["positive_prompt"].lower()
+        self.assertIn("two people, medium wide shot", prompt_lower)
+        self.assertNotIn("three people", prompt_lower)
+        self.assertNotIn("close up", prompt_lower)
+        # Player character is tagged as "you" in the Ollama request.
+        self.assertIn('Orsimer (the player character, "you")', self.ollama.prompt_text())
+
+    def test_images_health_reports_ip_adapter_availability(self):
+        self.comfy.ip_available = True
+        self.assertIs(self.client.get("/api/images/health").json()["ip_adapter_available"], True)
+        self.comfy.ip_available = False
+        self.assertIs(self.client.get("/api/images/health").json()["ip_adapter_available"], False)
 
     def test_no_portrait_uses_text_only_workflow(self):
         response = self.generate()
@@ -730,6 +849,9 @@ class PortraitFrontendTests(ImageUiTestCase):
 
     def test_portrait_styles(self):
         self.assertIn(".character-portrait", self.css())
+        self.assertIn(".message-image-references", self.css())
+        self.assertIn("message-image-references", self.js())
+        self.assertIn("reference_characters", self.js())
 
 
 if __name__ == "__main__":
