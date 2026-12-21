@@ -1,5 +1,6 @@
 :root {
   color-scheme: dark;
+  --app-height: 100vh;
   --bg: #14121a;
   --panel: #1e1b28;
   --panel-raised: #252131;
@@ -13,13 +14,21 @@
   --assistant-bubble: #211e2c;
 }
 
+@supports (height: 100dvh) {
+  :root {
+    --app-height: 100dvh;
+  }
+}
+
 * {
   box-sizing: border-box;
 }
 
 html,
 body {
+  height: var(--app-height);
   min-height: 100%;
+  overflow: hidden;
   margin: 0;
 }
 
@@ -62,8 +71,9 @@ select:focus-visible {
 
 .app-shell {
   display: flex;
-  min-height: 100vh;
-  min-height: 100dvh;
+  height: var(--app-height);
+  max-height: var(--app-height);
+  overflow: hidden;
   flex-direction: column;
 }
 
@@ -118,11 +128,15 @@ select:focus-visible {
 
 .app-layout {
   display: flex;
+  min-height: 0;
   flex: 1;
   flex-direction: column;
+  overflow: hidden;
 }
 
 .story-sidebar {
+  max-height: 45%;
+  overflow-y: auto;
   padding: 0.85rem;
   border-bottom: 1px solid var(--border);
   background: #191722;
@@ -246,6 +260,54 @@ select:focus-visible {
   font-size: 1rem;
 }
 
+.model-selector-group {
+  display: grid;
+  gap: 0.55rem;
+}
+
+.initial-characters {
+  display: grid;
+  gap: 0.55rem;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  background: var(--panel-raised);
+}
+
+.initial-characters h4 {
+  margin: 0;
+}
+
+.initial-character-list {
+  display: grid;
+  gap: 0.65rem;
+}
+
+.initial-character-row {
+  display: grid;
+  gap: 0.45rem;
+  padding: 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 0.65rem;
+  background: #17151f;
+}
+
+.initial-character-row label {
+  color: var(--muted);
+  font-size: 0.84rem;
+}
+
+.initial-character-row input,
+.initial-character-row textarea {
+  width: 100%;
+  min-height: 44px;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.65rem;
+  background: #17151f;
+  resize: vertical;
+}
+
 .new-story-form label {
   color: var(--muted);
   font-size: 0.84rem;
@@ -278,8 +340,10 @@ select:focus-visible {
 .chat-panel {
   display: flex;
   min-height: 55vh;
+  min-height: 0;
   flex: 1;
   flex-direction: column;
+  overflow: hidden;
 }
 
 .empty-state {
@@ -314,15 +378,38 @@ select:focus-visible {
 .chat-view {
   display: flex;
   min-height: 55vh;
+  min-height: 0;
   flex: 1;
   flex-direction: column;
+  overflow: hidden;
 }
 
 .chat-heading {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  flex: 0 0 auto;
   min-height: 60px;
+  max-height: 140px;
+  overflow: hidden;
   padding: 0.5rem 1rem;
   border-bottom: 1px solid var(--border);
   background: #191722;
+  transition:
+    max-height 0.18s ease,
+    padding 0.18s ease,
+    opacity 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.chat-heading.is-hidden {
+  max-height: 0;
+  min-height: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+  border-bottom-color: transparent;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .chat-actions {
@@ -332,6 +419,7 @@ select:focus-visible {
 }
 
 .story-details-panel {
+  flex: 0 0 auto;
   max-height: min(52vh, 32rem);
   overflow-y: auto;
   padding: 0.9rem 1rem;
@@ -441,6 +529,7 @@ select:focus-visible {
 .chat-transcript {
   display: flex;
   flex: 1;
+  min-height: 0;
   flex-direction: column;
   gap: 0.85rem;
   overflow-y: auto;
@@ -513,6 +602,7 @@ select:focus-visible {
   position: sticky;
   bottom: 0;
   display: flex;
+  flex: 0 0 auto;
   align-items: flex-end;
   gap: 0.6rem;
   padding: 0.75rem 1rem max(0.75rem, env(safe-area-inset-bottom));
@@ -538,6 +628,36 @@ select:focus-visible {
   clip: rect(0, 0, 0, 0);
   white-space: nowrap;
   clip-path: inset(50%);
+}
+
+/* Phones: scrolling down tucks away the top banner and the Stories strip
+   together with the Memory & Cast bar; a small scroll up brings them back. */
+@media (max-width: 799px) {
+  .topbar {
+    max-height: 160px;
+  }
+
+  .topbar,
+  .story-sidebar {
+    flex-shrink: 0;
+    transition:
+      max-height 0.18s ease,
+      padding 0.18s ease,
+      opacity 0.15s ease,
+      border-color 0.15s ease;
+  }
+
+  .app-shell.chrome-hidden .topbar,
+  .app-shell.chrome-hidden .story-sidebar {
+    max-height: 0;
+    min-height: 0;
+    padding-top: 0;
+    padding-bottom: 0;
+    border-bottom-width: 0;
+    opacity: 0;
+    overflow: hidden;
+    pointer-events: none;
+  }
 }
 
 @media (min-width: 800px) {
@@ -573,7 +693,7 @@ select:focus-visible {
 
   .chat-panel,
   .chat-view {
-    min-height: calc(100vh - 72px);
+    min-height: 0;
   }
 
   .chat-transcript {

@@ -42,12 +42,19 @@ class ChatRequest(BaseModel):
     options: dict | None = None
 
 
+class InitialCharacter(BaseModel):
+    name: str
+    notes: str | None = None
+    appearance: str | None = None
+
+
 class CreateStoryRequest(BaseModel):
     title: str
     setup_prompt: str | None = None
     story_memory: str | None = None
     visual_style: str | None = None
     model: str | None = None
+    characters: list[InitialCharacter] | None = None
 
 
 class UpdateStoryRequest(BaseModel):
@@ -269,6 +276,17 @@ def create_app(
             style=request.visual_style or "photorealistic",
             model=request.model or "",
         )
+        if request.characters:
+            for item in request.characters:
+                name = item.name.strip()
+                if not name:
+                    continue
+                app.state.story_store.add_character(
+                    story.id,
+                    name,
+                    appearance=(item.appearance or "").strip(),
+                    notes=(item.notes or "").strip(),
+                )
         return {"story": _story_json(story)}
 
     @app.get("/api/stories/{story_id}")
