@@ -123,6 +123,11 @@
   function setComposerEnabled(enabled) {
     elements.messageInput.disabled = !enabled || state.sending;
     elements.sendButton.disabled = !enabled || state.sending;
+    for (const editButton of elements.transcript.querySelectorAll(
+      ".edit-message-button",
+    )) {
+      editButton.disabled = !enabled || state.sending;
+    }
   }
 
   function renderStoryList() {
@@ -399,6 +404,7 @@
     scrollTranscriptToBottom();
 
     const restorePrevious = (detail) => {
+      state.sending = false;
       state.messages = previousMessages;
       renderMessages({ preserveScroll: true });
       if (detail) {
@@ -483,6 +489,7 @@
           }
         } else if (eventName === "done") {
           terminal = true;
+          state.sending = false;
           state.story = data.story;
           state.messages = Array.isArray(data.messages)
             ? data.messages
@@ -1590,6 +1597,7 @@
           }
         } else if (eventName === "done") {
           terminal = true;
+          state.sending = false;
           state.story = data.story;
           state.messages.push(data.user_message, data.assistant_message);
           userBubble.remove();
