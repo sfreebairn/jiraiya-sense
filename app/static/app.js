@@ -196,6 +196,47 @@
     scrollTranscriptToBottom();
   }
 
+  function startImageProgressPolling(message, button) {
+    let stopped = false;
+    const poll = async () => {
+      try {
+        const response = await fetch("/api/images/progress", { cache: "no-store" });
+        if (!response.ok) {
+          return;
+        }
+        const progress = await response.json();
+        if (
+          stopped ||
+          !progress.active ||
+          (progress.message_id !== null && progress.message_id !== message.id)
+        ) {
+          return;
+        }
+        const percent = progress.percent;
+        if (progress.stage === "prompting") {
+          button.textContent = `Writing prompt… ${percent}%`;
+        } else if (progress.stage === "unloading") {
+          button.textContent = `Freeing VRAM… ${percent}%`;
+        } else if (progress.stage === "rendering") {
+          const steps = progress.total_steps
+            ? ` (${progress.step}/${progress.total_steps})`
+            : "";
+          button.textContent = `Rendering… ${percent}%${steps}`;
+        } else if (progress.stage === "saving") {
+          button.textContent = `Saving… ${percent}%`;
+        }
+      } catch (error) {
+        return;
+      }
+    };
+    const timer = window.setInterval(poll, 600);
+    poll();
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+  }
+
   async function generatePhoto(message, button) {
     if (state.generatingImage || !state.story) {
       return;
@@ -206,6 +247,7 @@
       photoButton.disabled = true;
     }
     button.textContent = "Freeing VRAM & generating...";
+    const stopProgress = startImageProgressPolling(message, button);
     try {
       const data = await request(
         `/api/stories/${message.story_id}/messages/${message.id}/image`,
@@ -234,6 +276,7 @@
         showError(error.message || "Unable to generate a photo. Please try again.");
       }
     } finally {
+      stopProgress();
       state.generatingImage = false;
       for (const photoButton of elements.transcript.querySelectorAll(".generate-photo-button")) {
         photoButton.disabled = false;

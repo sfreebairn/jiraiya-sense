@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from app import __version__
 from app.config import Settings, load_settings
 from app.images import ComfyUIClient, VRAMManager
+from app.images.progress import ImageProgress
 from app.llm.ollama import OllamaClient
 from app.prompts import NARRATOR_RULE, VISUAL_STYLES, parse_json_object
 from app.routes.characters import router as characters_router
@@ -89,6 +90,7 @@ def create_app(
         else ComfyUIClient(app.state.settings.comfyui_url)
     )
     app.state.vram_manager = vram_manager if vram_manager is not None else VRAMManager()
+    app.state.image_progress = ImageProgress()
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
     @app.middleware("http")

@@ -193,6 +193,11 @@ def build_scene_image_prompt_messages(
         "Depict the moment in the target scene. Include every character who is "
         "visible in the target scene and describe them with their appearance "
         "descriptions. Only describe what can be seen. "
+        "When two or more people appear, put the exact headcount and a wide "
+        "framing immediately after the visual style, such as 'two people, "
+        "medium wide shot' or 'three people, wide shot'. Keep everyone clearly "
+        "visible; never use a close-up or portrait of only one person. Briefly "
+        "describe each person's distinct appearance and relative position. "
         "Do not write dialogue, quotes, narration, names only, thoughts, or story text. "
         "negative_prompt is a comma-separated list of things to avoid."
     )
@@ -318,6 +323,178 @@ STYLE_PROMPT_PREFIXES = {
     "watercolor": "watercolor painting",
 }
 MAX_SCENE_PROMPT_WORDS = 70
+_NUMBER_WORDS = {
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+}
+_PERSON_NOUNS = (
+    "people|persons?|men|women|boys?|girls?|children|kids?|characters?|"
+    "figures?|individuals?|adults?|couples?|humans?"
+)
+_GENERAL_PERSON_NOUNS = {
+    "people",
+    "person",
+    "persons",
+    "character",
+    "characters",
+    "figure",
+    "figures",
+    "individual",
+    "individuals",
+}
+_NUMBERED_PEOPLE = re.compile(
+    rf"\b(\d+|{'|'.join(_NUMBER_WORDS)})\s*({_PERSON_NOUNS})\b",
+    re.IGNORECASE,
+)
+_PAIR_OF_PEOPLE = re.compile(
+    r"\b(?:a|an|one|the)?\s*(?:man|woman|boy|girl|person|adult|child|"
+    r"sailor|character|figure)\s+and\s+(?:a|an|one|the)?\s*"
+    r"(?:man|woman|boy|girl|person|adult|child|sailor|character|figure)\b",
+    re.IGNORECASE,
+)
+_WIDE_FRAMING = re.compile(r"\b(?:medium\s+wide|wide|full|long)\s+shot\b", re.IGNORECASE)
+
+
+def _numeric_count(value: str) -> int:
+    lowered = value.lower()
+    return int(lowered) if lowered.isdigit() else _NUMBER_WORDS[lowered]
+
+
+def _explicit_person_count(text: str) -> int:
+    matches = list(_NUMBERED_PEOPLE.finditer(text))
+    if matches:
+        counts = [_numeric_count(match.group(1)) for match in matches]
+        general_counts = [
+            count
+            for match, count in zip(matches, counts)
+            if match.group(2).lower() in _GENERAL_PERSON_NOUNS
+        ]
+        return max(general_counts) if general_counts else sum(counts)
+    lowered = text.lower()
+    if re.search(r"\b(?:couple|pair)\b", lowered):
+        return 2
+    if re.search(r"\b(?:group|crowd|several|multiple)\b", lowered):
+        return 3
+    if _PAIR_OF_PEOPLE.search(text):
+        return 2
+    return 0
+
+
+def _prompt_headcount(text: str) -> int:
+    matches = list(_NUMBERED_PEOPLE.finditer(text))
+    if matches:
+        counts = [_numeric_count(match.group(1)) for match in matches]
+        general_counts = [
+            count
+            for match, count in zip(matches, counts)
+            if match.group(2).lower() in _GENERAL_PERSON_NOUNS
+        ]
+        return max(general_counts) if general_counts else sum(counts)
+    if re.search(r"\b(?:couple|pair)\b", text, re.IGNORECASE):
+        return 2
+    return 0
+
+
+def _person_count_label(count: int) -> str:
+    for word, value in _NUMBER_WORDS.items():
+        if value == count:
+            return word
+    return str(count)
+
+
+def scene_person_count(scene: str, prompt: str = "", characters=()) -> int:
+    """Estimate the number of people explicitly present in a target scene."""
+    scene_text = scene or ""
+    combined_text = f"{scene_text} {prompt or ''}"
+    count = _explicit_person_count(combined_text)
+
+    named_characters = 0
+    for character in characters or ():
+        name = (getattr(character, "name", "") or "").strip()
+        if name and re.search(
+            rf"(?<!\w){re.escape(name)}(?!\w)", scene_text, re.IGNORECASE
+        ):
+            named_characters += 1
+    count = max(count, named_characters)
+    if named_characters and re.search(r"\b(?:you|your)\b", scene_text, re.IGNORECASE):
+        count = max(count, named_characters + 1)
+    return count
+
+
+def _insert_after_style(prompt: str, style: str, prefix: str, addition: str) -> str:
+    lowered = prompt.lower()
+    if prefix and lowered.startswith(prefix.lower()):
+        position = len(prefix)
+    else:
+        style_text = (style or "").lower()
+        position = 0
+        for match in re.finditer(r"[^,]+", prompt):
+            clause = match.group().strip().lower()
+            if style_text and (style_text in clause or prefix.lower() in clause):
+                position = match.end()
+                break
+    before = prompt[:position].rstrip(" ,")
+    after = prompt[position:].lstrip(" ,")
+    if before and after:
+        return f"{before}, {addition}, {after}"
+    if before:
+        return f"{before}, {addition}"
+    if after:
+        return f"{addition}, {after}"
+    return addition
+
+
+def _add_framing_after_headcount(prompt: str, shot: str) -> str:
+    matches = list(_NUMBERED_PEOPLE.finditer(prompt))
+    if matches:
+        general_matches = [
+            match
+            for match in matches
+            if match.group(2).lower() in _GENERAL_PERSON_NOUNS
+        ]
+        if general_matches:
+            match_end = max(
+                general_matches,
+                key=lambda match: _numeric_count(match.group(1)),
+            ).end()
+        else:
+            match_end = matches[0].end()
+            for match in matches[1:]:
+                separator = prompt[match_end:match.start()]
+                if not re.fullmatch(r"[\s,&/+\-]*(?:and[\s,&/+\-]*)?", separator, re.IGNORECASE):
+                    break
+                match_end = match.end()
+    else:
+        match = re.search(r"\b(?:couple|pair)\b", prompt, re.IGNORECASE)
+        if match is None:
+            return prompt
+        match_end = match.end()
+    if match_end <= 0:
+        return prompt
+    before = prompt[:match_end].rstrip(" ,")
+    after = prompt[match_end:].lstrip(" ,")
+    if after:
+        return f"{before}, {shot}, {after}"
+    return f"{before}, {shot}"
+
+
+def multi_person_negative_prompt(negative_prompt: str) -> str:
+    """Add terms that discourage solo portraits while preserving existing tags."""
+    terms = [term.strip() for term in (negative_prompt or "").split(",") if term.strip()]
+    existing = {term.casefold() for term in terms}
+    for term in ("solo", "single person", "close-up", "headshot", "portrait"):
+        if term.casefold() not in existing:
+            terms.append(term)
+            existing.add(term.casefold())
+    return ", ".join(terms)
 
 
 def style_prompt_prefix(style: str) -> str:
@@ -381,4 +558,21 @@ def finalize_scene_prompt(
     elif prefix and not _mentions_style(prompt, style, prefix):
         prompt = f"{prefix}, {prompt}" if prompt else prefix
 
+    people = scene_person_count(
+        getattr(target_message, "content", "") or "",
+        prompt,
+        characters,
+    )
+    if people >= 2 and not _WIDE_FRAMING.search(prompt):
+        shot = "wide shot" if people >= 4 else "medium wide shot"
+        prompt_headcount = _prompt_headcount(prompt)
+        if prompt_headcount >= 2:
+            prompt = _add_framing_after_headcount(prompt, shot)
+        else:
+            prompt = _insert_after_style(
+                prompt,
+                style,
+                prefix,
+                f"{_person_count_label(people)} people, {shot}",
+            )
     return limit_prompt_words(prompt)

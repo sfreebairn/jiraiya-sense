@@ -606,7 +606,10 @@ select:focus-visible {
 .message-image {
   display: block;
   max-width: 100%;
+  width: min(100%, 340px);
+  max-height: 360px;
   height: auto;
+  object-fit: contain;
   margin-top: 0.65rem;
   border-radius: 0.7rem;
   cursor: pointer;

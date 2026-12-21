@@ -5,8 +5,11 @@ from __future__ import annotations
 import logging
 import random
 import time
+import uuid
 
 import httpx
+
+from app.images.comfy_ws import ComfyProgressListener
 
 logger = logging.getLogger(__name__)
 
@@ -120,6 +123,7 @@ class ComfyUIClient:
         seed: int | None = None,
         sampler_name: str = "euler",
         scheduler: str = "normal",
+        progress_callback=None,
     ) -> bytes:
         resolved_checkpoint = checkpoint.strip() if checkpoint else ""
         if not resolved_checkpoint:
@@ -140,41 +144,57 @@ class ComfyUIClient:
             sampler_name=sampler_name,
             scheduler=scheduler,
         )
-        submitted = self._json("POST", "/prompt", json={"prompt": workflow})
-        prompt_id = submitted.get("prompt_id")
-        if not isinstance(prompt_id, str) or not prompt_id:
-            details = submitted.get("error") or submitted.get("node_errors") or "missing prompt_id"
-            raise ComfyUIError(f"ComfyUI rejected the workflow: {details}")
+        listener = None
+        prompt_request = {"prompt": workflow}
+        if progress_callback is not None and self.transport is None:
+            client_id = uuid.uuid4().hex
 
-        deadline = time.monotonic() + self.generation_timeout
-        while True:
-            history = self._json("GET", f"/history/{prompt_id}")
-            entry = history.get(prompt_id)
-            if isinstance(entry, dict):
-                status = entry.get("status")
-                if isinstance(status, dict) and status.get("status_str") == "error":
-                    raise ComfyUIError(f"ComfyUI image generation failed: {status}")
-                outputs = entry.get("outputs")
-                if isinstance(outputs, dict):
-                    for output in outputs.values():
-                        images = output.get("images") if isinstance(output, dict) else None
-                        if isinstance(images, list) and images:
-                            image = images[0]
-                            if isinstance(image, dict) and image.get("filename"):
-                                response = self._request(
-                                    "GET",
-                                    "/view",
-                                    params={
-                                        "filename": image["filename"],
-                                        "subfolder": image.get("subfolder", ""),
-                                        "type": image.get("type", "output"),
-                                    },
-                                )
-                                return response.content
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise ComfyUIError("ComfyUI image generation timed out")
-            time.sleep(min(self.poll_interval, remaining))
+            def on_progress(step: int, total: int, prompt_id: str | None) -> None:
+                progress_callback(step, total)
+
+            listener = ComfyProgressListener(self.base_url, client_id, on_progress)
+            listener.start()
+            prompt_request["client_id"] = client_id
+
+        try:
+            submitted = self._json("POST", "/prompt", json=prompt_request)
+            prompt_id = submitted.get("prompt_id")
+            if not isinstance(prompt_id, str) or not prompt_id:
+                details = submitted.get("error") or submitted.get("node_errors") or "missing prompt_id"
+                raise ComfyUIError(f"ComfyUI rejected the workflow: {details}")
+
+            deadline = time.monotonic() + self.generation_timeout
+            while True:
+                history = self._json("GET", f"/history/{prompt_id}")
+                entry = history.get(prompt_id)
+                if isinstance(entry, dict):
+                    status = entry.get("status")
+                    if isinstance(status, dict) and status.get("status_str") == "error":
+                        raise ComfyUIError(f"ComfyUI image generation failed: {status}")
+                    outputs = entry.get("outputs")
+                    if isinstance(outputs, dict):
+                        for output in outputs.values():
+                            images = output.get("images") if isinstance(output, dict) else None
+                            if isinstance(images, list) and images:
+                                image = images[0]
+                                if isinstance(image, dict) and image.get("filename"):
+                                    response = self._request(
+                                        "GET",
+                                        "/view",
+                                        params={
+                                            "filename": image["filename"],
+                                            "subfolder": image.get("subfolder", ""),
+                                            "type": image.get("type", "output"),
+                                        },
+                                    )
+                                    return response.content
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ComfyUIError("ComfyUI image generation timed out")
+                time.sleep(min(self.poll_interval, remaining))
+        finally:
+            if listener is not None:
+                listener.stop()
 
     def free_memory(self) -> bool:
         """Ask ComfyUI to unload its models and free VRAM (POST /free).

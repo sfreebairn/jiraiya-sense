@@ -119,13 +119,13 @@ if ($PSBoundParameters.ContainsKey("CheckpointFile") -and -not [string]::IsNullO
 }
 Write-Host "Image checkpoint: $($env:COMFYUI_CHECKPOINT)"
 
-# Lustify SDXL v2.0 settings: 1024x1024, DPM++ 2M SDE with the Karras
-# scheduler, 28 steps, CFG 5.0. Each value is only set when the matching
+# Lustify SDXL v2.0 settings: 768x768, DPM++ 2M SDE with the Karras
+# scheduler, 24 steps, CFG 5.0. Each value is only set when the matching
 # environment variable is unset or blank, so user overrides are kept.
 $lustifyDefaults = [ordered]@{
-    "COMFYUI_WIDTH"     = "1024"
-    "COMFYUI_HEIGHT"    = "1024"
-    "COMFYUI_STEPS"     = "28"
+    "COMFYUI_WIDTH"     = "768"
+    "COMFYUI_HEIGHT"    = "768"
+    "COMFYUI_STEPS"     = "24"
     "COMFYUI_CFG"       = "5.0"
     "COMFYUI_SAMPLER"   = "dpmpp_2m_sde"
     "COMFYUI_SCHEDULER" = "karras"

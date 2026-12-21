@@ -276,9 +276,9 @@ class StartScriptRenderSettingsTests(unittest.TestCase):
 
     def test_lustify_defaults_set_when_unset(self):
         expected = {
-            "COMFYUI_WIDTH": "1024",
-            "COMFYUI_HEIGHT": "1024",
-            "COMFYUI_STEPS": "28",
+            "COMFYUI_WIDTH": "768",
+            "COMFYUI_HEIGHT": "768",
+            "COMFYUI_STEPS": "24",
             "COMFYUI_CFG": "5.0",
             "COMFYUI_SAMPLER": "dpmpp_2m_sde",
             "COMFYUI_SCHEDULER": "karras",
