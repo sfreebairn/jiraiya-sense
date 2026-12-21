@@ -20,6 +20,12 @@ class Settings:
     images_dir: str = "data/images"
     data_dir: str = "data"
     db_path: str = "data/jiraiya_sense.db"
+    comfyui_width: int = 768
+    comfyui_height: int = 768
+    comfyui_steps: int = 20
+    comfyui_cfg: float = 7.0
+    comfyui_sampler: str = "euler"
+    comfyui_scheduler: str = "normal"
 
 
 def _env(name: str, default: str) -> str:
@@ -27,6 +33,24 @@ def _env(name: str, default: str) -> str:
     if value is None or value.strip() == "":
         return default
     return value.strip()
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = _env(name, str(default))
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = _env(name, str(default))
+    try:
+        value = float(raw)
+    except ValueError:
+        return default
+    return value if value > 0 else default
 
 
 def load_settings() -> Settings:
@@ -52,4 +76,10 @@ def load_settings() -> Settings:
         ),
         data_dir=data_dir,
         db_path=_env("JIRAIYA_DB_PATH", Settings.db_path),
+        comfyui_width=_env_int("COMFYUI_WIDTH", Settings.comfyui_width),
+        comfyui_height=_env_int("COMFYUI_HEIGHT", Settings.comfyui_height),
+        comfyui_steps=_env_int("COMFYUI_STEPS", Settings.comfyui_steps),
+        comfyui_cfg=_env_float("COMFYUI_CFG", Settings.comfyui_cfg),
+        comfyui_sampler=_env("COMFYUI_SAMPLER", Settings.comfyui_sampler),
+        comfyui_scheduler=_env("COMFYUI_SCHEDULER", Settings.comfyui_scheduler),
     )

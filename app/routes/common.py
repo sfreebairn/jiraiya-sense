@@ -10,6 +10,7 @@ from app.storage import StoryNotFoundError
 
 __all__ = [
     "story_json",
+    "message_json",
     "resolve_model",
     "require_character_in_story",
 ]
@@ -18,6 +19,18 @@ __all__ = [
 def story_json(story) -> dict:
     data = asdict(story)
     data["visual_style"] = data.pop("style")
+    return data
+
+
+def message_json(message) -> dict:
+    """Serialize a chat message.
+
+    image_prompt is included only when a photo prompt was saved, so
+    messages without a generated photo keep their original response shape.
+    """
+    data = asdict(message)
+    if data.get("image_prompt") is None:
+        data.pop("image_prompt", None)
     return data
 
 

@@ -80,6 +80,8 @@ class ComfyUIClient:
         steps: int = 20,
         cfg: float = 7.0,
         seed: int | None = None,
+        sampler_name: str = "euler",
+        scheduler: str = "normal",
     ) -> dict:
         seed = random.randint(0, 2**32 - 1) if seed is None else seed
         return {
@@ -93,8 +95,8 @@ class ComfyUIClient:
                     "seed": seed,
                     "steps": steps,
                     "cfg": cfg,
-                    "sampler_name": "euler",
-                    "scheduler": "normal",
+                    "sampler_name": sampler_name or "euler",
+                    "scheduler": scheduler or "normal",
                     "denoise": 1,
                     "model": ["1", 0],
                     "positive": ["2", 0],
@@ -116,6 +118,8 @@ class ComfyUIClient:
         steps: int = 20,
         cfg: float = 7.0,
         seed: int | None = None,
+        sampler_name: str = "euler",
+        scheduler: str = "normal",
     ) -> bytes:
         resolved_checkpoint = checkpoint.strip() if checkpoint else ""
         if not resolved_checkpoint:
@@ -133,6 +137,8 @@ class ComfyUIClient:
             steps=steps,
             cfg=cfg,
             seed=seed,
+            sampler_name=sampler_name,
+            scheduler=scheduler,
         )
         submitted = self._json("POST", "/prompt", json={"prompt": workflow})
         prompt_id = submitted.get("prompt_id")

@@ -12,7 +12,7 @@ from app import __version__
 from app.images.vram import release_comfyui_memory_before_chat
 from app.llm.ollama import OllamaConnectionError, OllamaError
 from app.prompts import build_story_messages
-from app.routes.common import resolve_model, story_json
+from app.routes.common import message_json, resolve_model, story_json
 from app.schemas import ChatRequest, RollbackRequest, StoryMessageRequest
 from app.storage import MessageNotFoundError, StoryNotFoundError
 
@@ -116,8 +116,8 @@ def send_story_message(http_request: Request, story_id: int, request: StoryMessa
     return {
         "story": story_json(updated_story),
         "model": used_model,
-        "user_message": asdict(user_message),
-        "assistant_message": asdict(assistant_message),
+        "user_message": message_json(user_message),
+        "assistant_message": message_json(assistant_message),
     }
 
 
@@ -180,8 +180,8 @@ def stream_story_message(http_request: Request, story_id: int, request: StoryMes
             {
                 "story": story_json(updated_story),
                 "model": used_model,
-                "user_message": asdict(user_message),
-                "assistant_message": asdict(assistant_message),
+                "user_message": message_json(user_message),
+                "assistant_message": message_json(assistant_message),
             },
         )
 
@@ -205,5 +205,5 @@ def rollback_story(http_request: Request, story_id: int, request: RollbackReques
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {
         "story": story_json(story),
-        "messages": [asdict(message) for message in messages],
+        "messages": [message_json(message) for message in messages],
     }

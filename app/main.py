@@ -91,6 +91,17 @@ def create_app(
     app.state.vram_manager = vram_manager if vram_manager is not None else VRAMManager()
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
+    @app.middleware("http")
+    async def revalidate_static_files(request, call_next):
+        # Ask browsers (especially phones) to revalidate app.js/styles.css and
+        # the index page on every load, so a git pull + restart is picked up
+        # instead of a stale cached copy.
+        response = await call_next(request)
+        path = request.url.path
+        if path == "/" or path == "/static" or path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
     app.include_router(chat_router)
     app.include_router(stories_router)
     app.include_router(characters_router)
@@ -99,7 +110,7 @@ def create_app(
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
         html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-        return HTMLResponse(html)
+        return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 
     return app
 

@@ -56,6 +56,91 @@ def parse_json_object(text: str) -> dict | None:
     return None
 
 
+
+_POSITIVE_LABEL = re.compile(
+    r"^\s*(?:positive[ _-]?prompt|positive|prompt)\s*[:=]\s*(.+)$", re.IGNORECASE
+)
+_NEGATIVE_LABEL = re.compile(
+    r"^\s*(?:negative[ _-]?prompt|negative)\s*[:=]\s*(.+)$", re.IGNORECASE
+)
+_REFUSAL_START = re.compile(
+    r"^(?:sorry|i\s+can(?:no|')t|i\s+cannot|i\s+am\s+unable|i'm\s+unable|i\s+won't|"
+    r"i\s+will\s+not|as\s+an\s+ai|unfortunately)\b",
+    re.IGNORECASE,
+)
+
+
+def _clean_prompt_text(text: str) -> str:
+    text = text.strip().strip(chr(96)).strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+        text = text[1:-1].strip()
+    return " ".join(text.split())
+
+
+def parse_image_prompt_response(text: str) -> dict | None:
+    """Parse an image-prompt reply given as JSON or plain text.
+
+    Accepts a JSON object (plain, fenced, or surrounded by commentary),
+    labelled plain-text lines such as 'positive_prompt: ...', or a plain
+    comma-separated tag list. Returns a dict with 'positive_prompt' (and
+    'negative_prompt' when present), or None when the reply is not a usable
+    prompt (empty, prose, a refusal, or a non-object JSON value).
+    """
+    if not isinstance(text, str) or not text.strip():
+        return None
+
+    parsed = parse_json_object(text)
+    if parsed is not None:
+        return parsed
+    stripped = text.strip()
+    # A JSON array/string/number, or fenced content that is not an object,
+    # is not a plain-text prompt.
+    if stripped[0] in '[{' or stripped.startswith(chr(96) * 3):
+        return None
+    try:
+        json.loads(stripped)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        pass
+    else:
+        return None
+
+    positive_lines: list[str] = []
+    negative: str | None = None
+    labelled = False
+    for line in stripped.splitlines():
+        if not line.strip() or line.strip().startswith(chr(96) * 3):
+            continue
+        neg_match = _NEGATIVE_LABEL.match(line)
+        if neg_match:
+            labelled = True
+            negative = _clean_prompt_text(neg_match.group(1))
+            continue
+        pos_match = _POSITIVE_LABEL.match(line)
+        if pos_match:
+            labelled = True
+            positive_lines.append(_clean_prompt_text(pos_match.group(1)))
+            continue
+        if labelled and positive_lines and negative is None:
+            positive_lines.append(_clean_prompt_text(line))
+        elif not labelled:
+            positive_lines.append(_clean_prompt_text(line))
+
+    positive = ', '.join(part.strip(' ,') for part in positive_lines if part.strip(' ,'))
+    if not positive:
+        return None
+    if not labelled:
+        # Unlabelled plain text must look like a comma-separated tag list,
+        # not prose or a refusal, otherwise fall back to the scene text.
+        if positive.count(',') < 2 or _REFUSAL_START.match(positive):
+            return None
+        if len(positive.split()) > 120:
+            return None
+    result: dict = {'positive_prompt': positive}
+    if negative:
+        result['negative_prompt'] = negative
+    return result
+
+
 def build_story_messages(store, story, content: str) -> list[dict[str, str]]:
     sections: list[str] = []
     if story.setup_prompt.strip():

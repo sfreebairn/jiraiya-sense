@@ -59,6 +59,8 @@ class GenerateImageRequest(BaseModel):
     height: int | None = None
     steps: int | None = None
     cfg: float | None = None
+    sampler_name: str | None = None
+    scheduler: str | None = None
 
 
 class RollbackRequest(BaseModel):

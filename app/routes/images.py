@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import uuid
-from dataclasses import asdict
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
@@ -16,16 +16,32 @@ from app.llm.ollama import OllamaConnectionError, OllamaError
 from app.prompts import (
     build_scene_image_prompt_messages,
     finalize_scene_prompt,
-    parse_json_object,
+    parse_image_prompt_response,
 )
-from app.routes.common import resolve_model
+from app.routes.common import message_json, resolve_model
 from app.schemas import GenerateImageRequest
 from app.storage import MessageNotFoundError, StoryNotFoundError
 
 router = APIRouter()
 DEFAULT_NEGATIVE_PROMPT = "blurry, low quality, deformed, extra limbs, text, watermark, signature"
-# Keeps the JSON prompt reply short and discourages repetition loops.
-IMAGE_PROMPT_OPTIONS = {"num_predict": 400, "repeat_penalty": 1.15, "temperature": 0.6}
+# Keeps the prompt reply short and discourages repetition loops.
+IMAGE_PROMPT_OPTIONS = {"num_predict": 220, "repeat_penalty": 1.2, "temperature": 0.6}
+logger = logging.getLogger(__name__)
+
+
+def is_repeat_abort(exc):
+    # True for the Ollama 'prediction aborted, token repeat limit reached' error.
+    # Ollama's strict JSON grammar can trap some models in a whitespace/token
+    # repeat loop until generation is aborted with HTTP 500.
+    text = str(exc).lower()
+    return "token repeat limit" in text or "prediction aborted" in text
+
+
+def _setting(settings, name, default):
+    value = getattr(settings, name, default)
+    return default if value is None or value == "" else value
+
+
 IMAGE_FILENAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.png$")
 
 
@@ -112,9 +128,32 @@ def generate_message_image(
     except OllamaConnectionError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except OllamaError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        if not is_repeat_abort(exc):
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        # Retry once without the JSON grammar. If that also fails, draw from
+        # the scene fallback prompt instead of failing the photo.
+        logger.warning(
+            "Image prompt generation hit Ollama repeat abort (%s); retrying without JSON format",
+            exc,
+        )
+        try:
+            reply = app.state.ollama_client.chat(
+                model=used_model,
+                messages=prompt_messages,
+                options=dict(IMAGE_PROMPT_OPTIONS),
+            )
+        except OllamaConnectionError as retry_exc:
+            raise HTTPException(status_code=503, detail=str(retry_exc)) from retry_exc
+        except OllamaError as retry_exc:
+            if not is_repeat_abort(retry_exc):
+                raise HTTPException(status_code=502, detail=str(retry_exc)) from retry_exc
+            logger.warning(
+                "Image prompt retry also hit Ollama repeat abort (%s); using the scene fallback prompt",
+                retry_exc,
+            )
+            reply = ""
 
-    generated = parse_json_object(reply)
+    generated = parse_image_prompt_response(reply)
     positive = generated.get("positive_prompt") if generated else None
     negative = generated.get("negative_prompt") if generated else None
     characters = store.list_characters(story_id)
@@ -138,10 +177,21 @@ def generate_message_image(
         request.checkpoint if request else None,
         app.state.settings.comfyui_checkpoint,
     ) or None
-    width = request.width if request and request.width is not None else 768
-    height = request.height if request and request.height is not None else 768
-    steps = request.steps if request and request.steps is not None else 20
-    cfg = request.cfg if request and request.cfg is not None else 7.0
+    settings = app.state.settings
+    width = request.width if request and request.width is not None else _setting(settings, "comfyui_width", 768)
+    height = request.height if request and request.height is not None else _setting(settings, "comfyui_height", 768)
+    steps = request.steps if request and request.steps is not None else _setting(settings, "comfyui_steps", 20)
+    cfg = request.cfg if request and request.cfg is not None else _setting(settings, "comfyui_cfg", 7.0)
+    sampler_name = (
+        request.sampler_name
+        if request and request.sampler_name
+        else _setting(settings, "comfyui_sampler", "euler")
+    )
+    scheduler = (
+        request.scheduler
+        if request and request.scheduler
+        else _setting(settings, "comfyui_scheduler", "normal")
+    )
 
     def run_comfyui() -> bytes:
         return app.state.comfyui_client.generate_image(
@@ -152,6 +202,8 @@ def generate_message_image(
             height=height,
             steps=steps,
             cfg=cfg,
+            sampler_name=sampler_name,
+            scheduler=scheduler,
         )
 
     try:
@@ -176,11 +228,13 @@ def generate_message_image(
     filename = f"story_{story_id}_msg_{message_id}_{uuid.uuid4().hex[:8]}.png"
     (images_dir / filename).write_bytes(png_bytes)
     try:
-        saved_message = store.set_message_image(story_id, message_id, filename)
+        saved_message = store.set_message_image(
+            story_id, message_id, filename, image_prompt=positive_prompt
+        )
     except (StoryNotFoundError, MessageNotFoundError) as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {
-        "message": asdict(saved_message),
+        "message": message_json(saved_message),
         "image_url": f"/api/images/{filename}",
         "positive_prompt": positive_prompt,
         "negative_prompt": negative_prompt,

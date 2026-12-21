@@ -14,7 +14,7 @@ from app.prompts import (
     build_surprise_prompt,
     parse_json_object,
 )
-from app.routes.common import resolve_model, story_json
+from app.routes.common import message_json, resolve_model, story_json
 from app.schemas import (
     AutoMemoryRequest,
     CreateStoryRequest,
@@ -173,7 +173,7 @@ def surprise_story(http_request: Request, request: SurpriseStoryRequest | None =
         "characters": [
             asdict(character) for character in store.list_characters(story.id)
         ],
-        "opening_message": asdict(saved_opening),
+        "opening_message": message_json(saved_opening),
     }
 
 
@@ -189,7 +189,7 @@ def get_story(http_request: Request, story_id: int) -> dict:
     return {
         "story": story_json(story),
         "characters": [asdict(character) for character in characters],
-        "messages": [asdict(message) for message in messages],
+        "messages": [message_json(message) for message in messages],
     }
 
 

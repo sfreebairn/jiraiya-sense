@@ -119,6 +119,25 @@ if ($PSBoundParameters.ContainsKey("CheckpointFile") -and -not [string]::IsNullO
 }
 Write-Host "Image checkpoint: $($env:COMFYUI_CHECKPOINT)"
 
+# Lustify SDXL v2.0 settings: 1024x1024, DPM++ 2M SDE with the Karras
+# scheduler, 28 steps, CFG 5.0. Each value is only set when the matching
+# environment variable is unset or blank, so user overrides are kept.
+$lustifyDefaults = [ordered]@{
+    "COMFYUI_WIDTH"     = "1024"
+    "COMFYUI_HEIGHT"    = "1024"
+    "COMFYUI_STEPS"     = "28"
+    "COMFYUI_CFG"       = "5.0"
+    "COMFYUI_SAMPLER"   = "dpmpp_2m_sde"
+    "COMFYUI_SCHEDULER" = "karras"
+}
+foreach ($name in $lustifyDefaults.Keys) {
+    $current = [Environment]::GetEnvironmentVariable($name, "Process")
+    if ([string]::IsNullOrWhiteSpace($current)) {
+        [Environment]::SetEnvironmentVariable($name, $lustifyDefaults[$name], "Process")
+    }
+}
+Write-Host ("Image settings: {0}x{1}, {2} steps, CFG {3}, {4}/{5}" -f $env:COMFYUI_WIDTH, $env:COMFYUI_HEIGHT, $env:COMFYUI_STEPS, $env:COMFYUI_CFG, $env:COMFYUI_SAMPLER, $env:COMFYUI_SCHEDULER)
+
 $lanIp = Get-LanIPv4
 Write-Host ""
 Write-Host "Open on this PC:   http://127.0.0.1:$Port"

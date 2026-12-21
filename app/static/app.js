@@ -170,7 +170,7 @@
           image.loading = "lazy";
           image.addEventListener("click", () => {
             elements.lightboxImage.src = image.src;
-            showLightboxCaption(imagePromptFor(image.src));
+            showLightboxCaption(imagePromptFor(image.src, message));
             elements.imageLightbox.hidden = false;
           });
           bubble.append(image);
@@ -259,7 +259,16 @@
     }
   }
 
-  function imagePromptFor(imageUrl) {
+  function imagePromptFor(imageUrl, message) {
+    // The prompt saved with the photo in the database wins, so the caption
+    // works after reloads and on other devices; localStorage is a fallback.
+    if (
+      message &&
+      typeof message.image_prompt === "string" &&
+      message.image_prompt.trim()
+    ) {
+      return message.image_prompt.trim();
+    }
     const key = imageKey(imageUrl);
     if (state.imagePrompts[key]) {
       return state.imagePrompts[key];
