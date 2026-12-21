@@ -853,6 +853,113 @@ class ScrollRevealHeaderJsTests(MobilePolishTestCase):
 
 
 # ---------------------------------------------------------------------------
+# Requirement 5 (follow-up 2): also hide the top banner and Stories strip
+# ---------------------------------------------------------------------------
+
+
+class MobileTopChromeCssTests(MobilePolishTestCase):
+    def mobile_declarations(self, selector: str) -> dict[str, str]:
+        merged: dict[str, str] = {}
+        for media, sel, decls in self.css_rules():
+            if media is not None and "max-width: 799px" in media and sel == selector:
+                merged.update(decls)
+        return merged
+
+    def test_mobile_topbar_and_sidebar_are_animatable(self) -> None:
+        for selector in (".topbar", ".story-sidebar"):
+            with self.subTest(selector=selector):
+                decls = self.mobile_declarations(selector)
+                transition = decls.get("transition", "")
+                for prop in ("max-height", "padding", "opacity", "border-color"):
+                    self.assertIn(prop, transition, f"{selector} should animate {prop}")
+                finite = decls.get("max-height") or declarations_for(
+                    self.css_rules(), selector
+                ).get("max-height")
+                self.assertTrue(
+                    finite and finite not in ("none", "0"),
+                    f"{selector} needs a finite max-height so it can animate",
+                )
+
+    def test_mobile_sidebar_keeps_own_scrolling_while_visible(self) -> None:
+        decls = self.mobile_declarations(".story-sidebar")
+        self.assertNotEqual(
+            decls.get("overflow"), "hidden",
+            "visible Stories strip / New Story form should still scroll on phones",
+        )
+
+    def test_chrome_hidden_collapses_topbar_and_sidebar_on_mobile(self) -> None:
+        for selector in (
+            ".app-shell.chrome-hidden .topbar",
+            ".app-shell.chrome-hidden .story-sidebar",
+        ):
+            with self.subTest(selector=selector):
+                decls = self.mobile_declarations(selector)
+                self.assertTrue(decls, f"{selector} rule missing in max-width: 799px")
+                self.assertEqual(decls.get("max-height"), "0")
+                self.assertEqual(decls.get("min-height"), "0")
+                self.assertEqual(decls.get("padding-top"), "0")
+                self.assertEqual(decls.get("padding-bottom"), "0")
+                self.assertEqual(decls.get("border-bottom-width"), "0")
+                self.assertEqual(decls.get("opacity"), "0")
+                self.assertEqual(decls.get("overflow"), "hidden")
+                self.assertEqual(decls.get("pointer-events"), "none")
+
+    def test_chrome_hidden_only_applies_on_mobile(self) -> None:
+        rules = [sel for _m, sel, _d in self.css_rules() if "chrome-hidden" in sel]
+        self.assertTrue(rules, "no .chrome-hidden rules found")
+        for media, sel, _decls in self.css_rules():
+            if "chrome-hidden" in sel:
+                with self.subTest(selector=sel, media=media):
+                    self.assertIsNotNone(media, "chrome-hidden rules must be mobile-only")
+                    self.assertIn("max-width: 799px", media)
+
+    def test_desktop_sidebar_untouched_by_chrome_hidden(self) -> None:
+        for media, sel, decls in self.css_rules():
+            if media is not None and "min-width: 800px" in media:
+                self.assertNotIn("chrome-hidden", sel)
+                if sel == ".story-sidebar":
+                    self.assertNotEqual(decls.get("max-height"), "0")
+
+
+class MobileTopChromeJsTests(MobilePolishTestCase):
+    def setter_body(self) -> str:
+        js = self.js()
+        setter = re.search(r"function setChatHeadingHidden\([^)]*\)\s*\{", js)
+        self.assertIsNotNone(setter, "setChatHeadingHidden helper is missing")
+        return js[setter.end() : setter.end() + 800]
+
+    def test_js_references_app_shell(self) -> None:
+        self.assertRegex(
+            self.js(),
+            r"appShell\s*:\s*document\.querySelector\(\s*['\"]\.app-shell['\"]",
+        )
+
+    def test_js_toggles_chrome_hidden_on_app_shell(self) -> None:
+        body = self.setter_body()
+        self.assertRegex(
+            body,
+            r"elements\.appShell\.classList\.toggle\(\s*['\"]chrome-hidden['\"]",
+        )
+        self.assertRegex(body, r"classList\.toggle\(\s*['\"]is-hidden['\"]")
+
+    def test_js_keeps_chrome_visible_when_details_or_new_story_open(self) -> None:
+        body = self.setter_body()
+        self.assertIn("elements.storyDetailsPanel.hidden", body)
+        self.assertIn("elements.newStoryForm.hidden", body)
+        self.assertRegex(body, r"shouldHide\s*=\s*false")
+
+    def test_js_reveals_chrome_when_opening_new_story_form(self) -> None:
+        js = self.js()
+        start = js.index("elements.newStoryButton.addEventListener(")
+        body = js[start : start + 700]
+        self.assertIn("!elements.newStoryForm.hidden", body)
+        self.assertTrue(
+            "setChatHeadingHidden(false)" in body or "revealChatHeading()" in body,
+            "opening New story should show the top chrome",
+        )
+
+
+# ---------------------------------------------------------------------------
 # Regression guards
 # ---------------------------------------------------------------------------
 

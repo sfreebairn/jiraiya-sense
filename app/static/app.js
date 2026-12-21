@@ -18,6 +18,7 @@
     emptyState: document.getElementById("empty-state"),
     chatView: document.getElementById("chat-view"),
     chatHeading: document.querySelector(".chat-heading"),
+    appShell: document.querySelector(".app-shell"),
     activeStoryTitle: document.getElementById("active-story-title"),
     storyDetailsButton: document.getElementById("story-details-button"),
     storyDetailsPanel: document.getElementById("story-details-panel"),
@@ -766,6 +767,8 @@
   elements.newStoryButton.addEventListener("click", () => {
     elements.newStoryForm.hidden = !elements.newStoryForm.hidden;
     if (!elements.newStoryForm.hidden) {
+      // Keep the top chrome (banner + Stories) visible while creating a story.
+      setChatHeadingHidden(false);
       resetInitialCharacters();
       if (elements.modelSelect.value === "" && state.preferredModel) {
         elements.modelSelect.value = state.preferredModel;
@@ -808,13 +811,18 @@
   elements.composerForm.addEventListener("submit", sendMessage);
 
   function setChatHeadingHidden(hidden) {
-    if (!elements.chatHeading) {
-      return;
+    let shouldHide = hidden;
+    if (!elements.storyDetailsPanel.hidden || !elements.newStoryForm.hidden) {
+      shouldHide = false;
     }
-    if (!elements.storyDetailsPanel.hidden) {
-      hidden = false;
+    if (elements.chatHeading) {
+      elements.chatHeading.classList.toggle("is-hidden", shouldHide);
     }
-    elements.chatHeading.classList.toggle("is-hidden", hidden);
+    // On phones the same scroll gesture also tucks away the top banner and
+    // the Stories strip (CSS scopes this to max-width: 799px).
+    if (elements.appShell) {
+      elements.appShell.classList.toggle("chrome-hidden", shouldHide);
+    }
   }
 
   function scrollTranscriptToBottom() {

@@ -362,6 +362,53 @@ away; a small upward flick brings it straight back, and opening
 Desktop (`@media (min-width: 800px)`) must keep working: sidebar on the
 left, chat on the right.
 
+### 7.1 Follow-up: also hide the top banner and Stories strip on phones
+
+After testing `84fb66d` on the phone, Sean asked for the **Jiraiya Sense**
+banner (`.topbar`) and the **Stories** strip (`.story-sidebar`: heading,
+**New story** button, story pills) to hide on scroll down as well, because
+together they still take up about a third of the screen while reading. They
+must come back immediately when he starts scrolling up, together with the
+**Memory & Cast** bar.
+
+Required CSS (`app/static/styles.css`), inside a new
+`@media (max-width: 799px)` block so desktop (`min-width: 800px`, sidebar on
+the left) is unaffected:
+
+- `.topbar` and `.story-sidebar` get a short transition on `max-height`,
+  `padding`, `opacity`, and `border-color`. `.topbar` needs a finite
+  `max-height` (e.g. `160px`) so it can animate; `.story-sidebar` keeps its
+  existing `max-height: 45%` and its own `overflow-y: auto` while visible
+  (so the open New Story form can still scroll).
+- Collapsed state, driven by the class `chrome-hidden` on `.app-shell`:
+
+  ```css
+  .app-shell.chrome-hidden .topbar,
+  .app-shell.chrome-hidden .story-sidebar {
+    max-height: 0;
+    min-height: 0;
+    padding-top: 0;
+    padding-bottom: 0;
+    border-bottom-width: 0;
+    opacity: 0;
+    overflow: hidden;
+    pointer-events: none;
+  }
+  ```
+
+Required JS (`app/static/app.js`):
+
+- Add `appShell: document.querySelector(".app-shell")` to `elements`.
+- `setChatHeadingHidden(hidden)` computes `shouldHide`: keep it visible
+  (`shouldHide = false`) while **Memory & Cast** is open
+  (`!elements.storyDetailsPanel.hidden`) or while the New Story form is
+  open (`!elements.newStoryForm.hidden`). It toggles `is-hidden` on
+  `.chat-heading` and `chrome-hidden` on `.app-shell` together, so the
+  banner, Stories strip, and Memory & Cast bar hide and reveal in sync.
+- Clicking **New story** to open `#new-story-form` calls
+  `setChatHeadingHidden(false)` so the top chrome is visible while
+  creating a story.
+
 ## 8. Tests
 
 \`tests/test_mobile_ui_polish.py\` (stdlib \`unittest\`, offline, temp SQLite
@@ -408,3 +455,7 @@ On the phone:
    of the conversation it is always visible, and it stays visible while
    the **Memory & Cast** panel is open.
 4. Tap the message box once: it stays visible above the keyboard.
+5. Scroll down in a long conversation: the **Jiraiya Sense** banner and
+   the **Stories** strip hide too, leaving the messages almost full screen.
+   Flick up slightly: all three come back right away. On a wide desktop
+   window the left sidebar stays visible.

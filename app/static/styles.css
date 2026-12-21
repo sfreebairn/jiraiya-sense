@@ -630,6 +630,36 @@ select:focus-visible {
   clip-path: inset(50%);
 }
 
+/* Phones: scrolling down tucks away the top banner and the Stories strip
+   together with the Memory & Cast bar; a small scroll up brings them back. */
+@media (max-width: 799px) {
+  .topbar {
+    max-height: 160px;
+  }
+
+  .topbar,
+  .story-sidebar {
+    flex-shrink: 0;
+    transition:
+      max-height 0.18s ease,
+      padding 0.18s ease,
+      opacity 0.15s ease,
+      border-color 0.15s ease;
+  }
+
+  .app-shell.chrome-hidden .topbar,
+  .app-shell.chrome-hidden .story-sidebar {
+    max-height: 0;
+    min-height: 0;
+    padding-top: 0;
+    padding-bottom: 0;
+    border-bottom-width: 0;
+    opacity: 0;
+    overflow: hidden;
+    pointer-events: none;
+  }
+}
+
 @media (min-width: 800px) {
   .topbar {
     padding-right: 1.5rem;
