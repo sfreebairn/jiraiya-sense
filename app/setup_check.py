@@ -78,6 +78,35 @@ def fetch_ollama_tags(base_url: str) -> Any:
     return response.json()
 
 
+def fetch_comfyui_stats(base_url: str) -> Any:
+    """GET ComfyUI system stats with a short timeout."""
+    import httpx
+
+    response = httpx.get(f"{base_url.rstrip('/')}/system_stats", timeout=HTTP_TIMEOUT)
+    response.raise_for_status()
+    return response.json()
+
+
+def check_comfyui(
+    comfyui_url: str | None = None,
+    fetch_stats: Callable[[str], Any] | None = None,
+) -> CheckResult:
+    """Check ComfyUI without making its availability a setup failure."""
+    if comfyui_url is None:
+        comfyui_url = load_settings().comfyui_url
+    if fetch_stats is None:
+        fetch_stats = fetch_comfyui_stats
+    try:
+        fetch_stats(comfyui_url)
+    except Exception as exc:
+        return CheckResult(
+            "ComfyUI",
+            WARN,
+            f"not reachable at {comfyui_url} ({exc}); start ComfyUI and install a checkpoint",
+        )
+    return CheckResult("ComfyUI", OK, f"running at {comfyui_url}")
+
+
 def _first_line(text: str) -> str:
     for line in text.splitlines():
         if line.strip():
@@ -332,6 +361,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     results = run_checks(base_url=args.ollama_url)
     print(format_report(results))
+    comfyui_result = check_comfyui()
+    label = STATUS_LABELS.get(comfyui_result.status, f"[{comfyui_result.status}]")
+    print(f"{label} {comfyui_result.name}  {comfyui_result.detail}")
     return 1 if any(r.status == FAIL for r in results) else 0
 
 

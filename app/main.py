@@ -11,11 +11,13 @@ from fastapi.staticfiles import StaticFiles
 
 from app import __version__
 from app.config import Settings, load_settings
+from app.images import ComfyUIClient, VRAMManager
 from app.llm.ollama import OllamaClient
 from app.prompts import NARRATOR_RULE, VISUAL_STYLES, parse_json_object
 from app.routes.characters import router as characters_router
 from app.routes.chat import APP_NAME, router as chat_router
 from app.routes.common import story_json as _story_json
+from app.routes.images import router as images_router
 from app.routes.stories import router as stories_router
 from app.schemas import (
     AutoMemoryRequest,
@@ -23,6 +25,7 @@ from app.schemas import (
     ChatRequest,
     CreateCharacterRequest,
     CreateStoryRequest,
+    GenerateImageRequest,
     InitialCharacter,
     RollbackRequest,
     StoryMessageRequest,
@@ -47,6 +50,7 @@ __all__ = [
     "ChatRequest",
     "CreateCharacterRequest",
     "CreateStoryRequest",
+    "GenerateImageRequest",
     "InitialCharacter",
     "RollbackRequest",
     "StoryMessageRequest",
@@ -63,6 +67,8 @@ def create_app(
     settings: Settings | None = None,
     ollama_client: OllamaClient | None = None,
     story_store: StoryStore | None = None,
+    comfyui_client: ComfyUIClient | None = None,
+    vram_manager: VRAMManager | None = None,
 ) -> FastAPI:
     """Create and configure the FastAPI application."""
     app = FastAPI(title=APP_NAME, version=__version__)
@@ -77,11 +83,18 @@ def create_app(
         if story_store is not None
         else StoryStore(app.state.settings.db_path)
     )
+    app.state.comfyui_client = (
+        comfyui_client
+        if comfyui_client is not None
+        else ComfyUIClient(app.state.settings.comfyui_url)
+    )
+    app.state.vram_manager = vram_manager if vram_manager is not None else VRAMManager()
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
     app.include_router(chat_router)
     app.include_router(stories_router)
     app.include_router(characters_router)
+    app.include_router(images_router)
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:

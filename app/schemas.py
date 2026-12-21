@@ -52,6 +52,15 @@ class StoryMessageRequest(BaseModel):
     options: dict | None = None
 
 
+class GenerateImageRequest(BaseModel):
+    model: str | None = None
+    checkpoint: str | None = None
+    width: int | None = None
+    height: int | None = None
+    steps: int | None = None
+    cfg: float | None = None
+
+
 class RollbackRequest(BaseModel):
     message_id: int
 

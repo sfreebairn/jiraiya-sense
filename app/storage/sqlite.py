@@ -371,6 +371,23 @@ class StoryStore:
             ).fetchall()
             return [self._message(row) for row in rows]
 
+    def set_message_image(self, story_id: int, message_id: int, image_path: str) -> Message:
+        with self._connection() as connection:
+            self._require_story(connection, story_id)
+            cursor = connection.execute(
+                "UPDATE messages SET image_path = ? WHERE story_id = ? AND id = ?",
+                (image_path, story_id, message_id),
+            )
+            if cursor.rowcount == 0:
+                raise MessageNotFoundError(
+                    f"Message {message_id} not found in story {story_id}"
+                )
+            row = connection.execute(
+                "SELECT * FROM messages WHERE story_id = ? AND id = ?",
+                (story_id, message_id),
+            ).fetchone()
+            return self._message(row)
+
     def rollback_to_message(self, story_id: int, message_id: int) -> int:
         with self._connection() as connection:
             self._require_story(connection, story_id)

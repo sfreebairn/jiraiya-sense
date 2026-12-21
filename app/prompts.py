@@ -89,6 +89,43 @@ def build_story_messages(store, story, content: str) -> list[dict[str, str]]:
     return ollama_messages
 
 
+def build_scene_image_prompt_messages(
+    story,
+    characters,
+    recent_messages,
+    target_message,
+) -> list[dict[str, str]]:
+    """Build a grounded request for one still illustration of a story scene."""
+    system = (
+        'Create prompts for one still image. Reply with ONLY a JSON object with '
+        'string keys "positive_prompt" and "negative_prompt". Describe the subject, '
+        'setting, lighting, composition, and visual style in English. Do not include '
+        "dialogue or story text in the image."
+    )
+    details = ["Visual style: " + (story.style.strip() or "unspecified")]
+    if story.story_memory.strip():
+        details.append("Story memory:\n" + story.story_memory.strip())
+    character_lines = [
+        f"- {character.name}: {character.appearance.strip()}"
+        for character in characters
+        if character.appearance.strip()
+    ]
+    if character_lines:
+        details.append("Character appearances:\n" + "\n".join(character_lines))
+    context_lines = [
+        f"{message.role}: {message.content}"
+        for message in recent_messages
+        if message.content.strip()
+    ]
+    if context_lines:
+        details.append("Recent story context:\n" + "\n".join(context_lines))
+    details.append("Target scene:\n" + target_message.content.strip())
+    return [
+        {"role": "system", "content": system},
+        {"role": "user", "content": "\n\n".join(details)},
+    ]
+
+
 def build_surprise_prompt(concept: str) -> str:
     if concept:
         premise_instruction = (

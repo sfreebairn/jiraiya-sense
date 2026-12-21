@@ -15,6 +15,9 @@ class Settings:
     ollama_base_url: str = "http://127.0.0.1:11434"
     ollama_model: str = ""
     image_backend_url: str = "http://127.0.0.1:8188"
+    comfyui_url: str = "http://127.0.0.1:8188"
+    comfyui_checkpoint: str = ""
+    images_dir: str = "data/images"
     data_dir: str = "data"
     db_path: str = "data/jiraiya_sense.db"
 
@@ -34,12 +37,19 @@ def load_settings() -> Settings:
     except ValueError as exc:
         raise ValueError(f"JIRAIYA_PORT must be an integer, got {port_raw!r}") from exc
 
+    data_dir = _env("DATA_DIR", Settings.data_dir)
+    image_backend_url = _env("IMAGE_BACKEND_URL", Settings.image_backend_url)
     return Settings(
         host=_env("JIRAIYA_HOST", Settings.host),
         port=port,
         ollama_base_url=_env("OLLAMA_BASE_URL", Settings.ollama_base_url),
         ollama_model=_env("OLLAMA_MODEL", Settings.ollama_model),
-        image_backend_url=_env("IMAGE_BACKEND_URL", Settings.image_backend_url),
-        data_dir=_env("DATA_DIR", Settings.data_dir),
+        image_backend_url=image_backend_url,
+        comfyui_url=_env("COMFYUI_URL", image_backend_url),
+        comfyui_checkpoint=_env("COMFYUI_CHECKPOINT", Settings.comfyui_checkpoint),
+        images_dir=_env(
+            "IMAGES_DIR", f"{data_dir.rstrip('/\\\\')}/images"
+        ),
+        data_dir=data_dir,
         db_path=_env("JIRAIYA_DB_PATH", Settings.db_path),
     )

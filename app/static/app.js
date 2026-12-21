@@ -45,6 +45,9 @@
     errorBanner: document.getElementById("error-banner"),
     statusDot: document.getElementById("status-dot"),
     statusText: document.getElementById("status-text"),
+    imageLightbox: document.getElementById("image-lightbox"),
+    lightboxImage: document.getElementById("lightbox-image"),
+    lightboxCloseButton: document.getElementById("lightbox-close-button"),
   };
 
   const state = {
@@ -54,6 +57,7 @@
     characters: [],
     editingCharacterId: null,
     sending: false,
+    generatingImage: false,
     preferredModel: "",
   };
 
@@ -88,7 +92,9 @@
     if (!response.ok) {
       const detail = typeof data.detail === "string" ? data.detail : "Request failed.";
       showError(detail);
-      throw new Error(detail);
+      const error = new Error(detail);
+      error.status = response.status;
+      throw error;
     }
     clearError();
     return data;
@@ -152,6 +158,31 @@
       content.textContent = message.content;
       bubble.append(header, content);
 
+      if (message.role === "assistant") {
+        if (message.image_path) {
+          const image = document.createElement("img");
+          image.className = "message-image";
+          image.src = message.image_path.startsWith("/")
+            ? message.image_path
+            : `/api/images/${encodeURIComponent(message.image_path)}`;
+          image.alt = "Generated scene illustration";
+          image.loading = "lazy";
+          image.addEventListener("click", () => {
+            elements.lightboxImage.src = image.src;
+            elements.imageLightbox.hidden = false;
+          });
+          bubble.append(image);
+        }
+
+        const photoButton = document.createElement("button");
+        photoButton.type = "button";
+        photoButton.className = "button button-secondary generate-photo-button";
+        photoButton.textContent = message.image_path ? "Regenerate photo" : "Generate photo";
+        photoButton.disabled = state.generatingImage;
+        photoButton.addEventListener("click", () => generatePhoto(message, photoButton));
+        bubble.append(photoButton);
+      }
+
       const rollback = document.createElement("button");
       rollback.className = "rollback-button";
       rollback.type = "button";
@@ -161,6 +192,57 @@
       elements.transcript.append(bubble);
     }
     scrollTranscriptToBottom();
+  }
+
+  async function generatePhoto(message, button) {
+    if (state.generatingImage || !state.story) {
+      return;
+    }
+    state.generatingImage = true;
+    const originalLabel = message.image_path ? "Regenerate photo" : "Generate photo";
+    for (const photoButton of elements.transcript.querySelectorAll(".generate-photo-button")) {
+      photoButton.disabled = true;
+    }
+    button.textContent = "Freeing VRAM & generating...";
+    try {
+      const data = await request(
+        `/api/stories/${message.story_id}/messages/${message.id}/image`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        },
+      );
+      if (state.story && state.story.id === message.story_id) {
+        const messageIndex = state.messages.findIndex((item) => item.id === message.id);
+        if (messageIndex !== -1) {
+          state.messages[messageIndex] = data.message;
+          renderMessages();
+        }
+      }
+    } catch (error) {
+      if (error.status === 503) {
+        showError("ComfyUI isn't running on the PC. Start ComfyUI and try again.");
+      } else if (error.status === 409) {
+        showError("A photo is already being generated. Try again in a moment.");
+      } else {
+        showError(error.message || "Unable to generate a photo. Please try again.");
+      }
+    } finally {
+      state.generatingImage = false;
+      for (const photoButton of elements.transcript.querySelectorAll(".generate-photo-button")) {
+        photoButton.disabled = false;
+      }
+      if (button.isConnected) {
+        button.disabled = false;
+        button.textContent = originalLabel;
+      }
+    }
+  }
+
+  function closeLightbox() {
+    elements.imageLightbox.hidden = true;
+    elements.lightboxImage.src = "";
   }
 
   async function openStory(storyId) {
@@ -869,6 +951,17 @@
   elements.cancelCharacterButton.addEventListener("click", resetCharacterForm);
   elements.deleteStoryButton.addEventListener("click", deleteStory);
   elements.composerForm.addEventListener("submit", sendMessage);
+  elements.lightboxCloseButton.addEventListener("click", closeLightbox);
+  elements.imageLightbox.addEventListener("click", (event) => {
+    if (event.target === elements.imageLightbox) {
+      closeLightbox();
+    }
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !elements.imageLightbox.hidden) {
+      closeLightbox();
+    }
+  });
 
   function setChatHeadingHidden(hidden) {
     let shouldHide = hidden;
