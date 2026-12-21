@@ -292,20 +292,62 @@ function Get-RemoteFileSize {
 
 function Get-SevenZip {
     # Returns the path to 7z.exe, or $null.
-    $cmd = Get-Command "7z.exe" -ErrorAction SilentlyContinue
-    if ($null -ne $cmd -and $cmd.Source) {
-        return $cmd.Source
+    # winget's 7-Zip installer does not add 7-Zip to PATH, and an already
+    # running terminal keeps its old PATH anyway, so also look in the 7-Zip
+    # registry keys, the standard install folders, and the WinGet links folder.
+    Update-SessionPath
+
+    foreach ($name in @("7z.exe", "7z")) {
+        $commands = @(Get-Command $name -All -ErrorAction SilentlyContinue)
+        foreach ($cmd in $commands) {
+            if ($cmd.CommandType -ne "Application") { continue }
+            if ($cmd.Source -and (Test-Path -LiteralPath $cmd.Source -PathType Leaf)) {
+                return $cmd.Source
+            }
+        }
     }
+
     $candidates = @()
-    if ($env:ProgramFiles) {
-        $candidates += (Join-Path $env:ProgramFiles "7-Zip\7z.exe")
+
+    # Registry: 7-Zip records its install folder in Path / Path64.
+    $regKeys = @(
+        "HKLM:\SOFTWARE\7-Zip",
+        "HKLM:\SOFTWARE\WOW6432Node\7-Zip",
+        "HKCU:\SOFTWARE\7-Zip"
+    )
+    foreach ($key in $regKeys) {
+        foreach ($valueName in @("Path64", "Path")) {
+            try {
+                $item = Get-ItemProperty -LiteralPath $key -Name $valueName -ErrorAction SilentlyContinue
+            } catch {
+                $item = $null
+            }
+            if ($null -eq $item) { continue }
+            $dir = $item.$valueName
+            if ($dir) {
+                $dir = ([string]$dir).Trim().Trim('"')
+                if ($dir) {
+                    $candidates += (Join-Path $dir "7z.exe")
+                }
+            }
+        }
     }
-    $programFilesX86 = ${env:ProgramFiles(x86)}
-    if ($programFilesX86) {
-        $candidates += (Join-Path $programFilesX86 "7-Zip\7z.exe")
+
+    # Standard install folders. ProgramW6432 is the real 64-bit Program Files
+    # even when setup runs in 32-bit PowerShell.
+    $roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramW6432)
+    foreach ($root in $roots) {
+        if ($root) {
+            $candidates += (Join-Path $root "7-Zip\7z.exe")
+        }
     }
+    if ($env:LOCALAPPDATA) {
+        $candidates += (Join-Path $env:LOCALAPPDATA "Programs\7-Zip\7z.exe")
+        $candidates += (Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Links\7z.exe")
+    }
+
     foreach ($candidate in $candidates) {
-        if (Test-Path -LiteralPath $candidate) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
             return $candidate
         }
     }
@@ -349,22 +391,33 @@ function Expand-ComfyArchive {
         $sevenZip = Get-SevenZip
     }
 
-    $extractCode = 1
-    if ($null -ne $sevenZip) {
-        Write-Host "    Extracting with $sevenZip (about 2 GB compressed; this can take a few minutes)..."
-        & $sevenZip x $Archive "-o$parent" -y
-        $extractCode = $LASTEXITCODE
-    } elseif (Test-CommandExists "tar.exe") {
-        Write-Warn "7-Zip is not available; trying tar.exe instead."
-        & tar.exe -xf $Archive -C $parent
-        $extractCode = $LASTEXITCODE
-    } else {
-        Write-Fail "Neither 7-Zip nor tar.exe is available to extract $Archive."
+    if ($null -eq $sevenZip) {
+        # Windows tar.exe (bsdtar) cannot read LZMA2 .7z archives
+        # ("tar.exe: LZMA codec is unsupported"), so do not fall back to it.
+        Write-Fail "7-Zip (7z.exe) was not found, even after trying to install it with winget."
+        Write-Fail "7-Zip is required to extract $Archive."
+        Write-Host "    Install 7-Zip from https://www.7-zip.org/ (or run: winget install -e --id 7zip.7zip)," -ForegroundColor Yellow
+        Write-Host "    then close this window, open a new Command Prompt, and run .\setup.bat again." -ForegroundColor Yellow
+        Write-Host "    The downloaded archive is kept, so setup will not download it again." -ForegroundColor Yellow
         return $false
     }
-    if ($extractCode -ne 0) {
-        Write-Fail "Extracting $Archive failed (exit code $extractCode)."
+
+    # 7-Zip's -o switch takes the folder directly after -o. Drop a trailing
+    # backslash (e.g. "D:\\") so it cannot escape a closing quote.
+    $outDir = $parent
+    if ($outDir.Length -gt 3) {
+        $outDir = $outDir.TrimEnd("\")
+    }
+    Write-Host "    Extracting with $sevenZip (about 2 GB compressed; this can take a few minutes)..."
+    & $sevenZip x $Archive "-o$outDir" -y
+    $extractCode = $LASTEXITCODE
+    # 7-Zip exit codes: 0 = OK, 1 = warning (checked below via main.py), 2+ = error.
+    if ($extractCode -ne 0 -and $extractCode -ne 1) {
+        Write-Fail "Extracting $Archive failed (7-Zip exit code $extractCode)."
         return $false
+    }
+    if ($extractCode -eq 1) {
+        Write-Warn "7-Zip reported a warning (exit code 1); checking the extracted files."
     }
 
     $mainPy = Join-Path $Destination "ComfyUI\main.py"
@@ -622,10 +675,15 @@ if ($SkipComfyUI) {
         if (Save-RemoteFile -Url $ComfyArchiveUrl -Destination $archivePath -DisplayName "ComfyUI portable (cu126)") {
             if (Expand-ComfyArchive -Archive $archivePath -Destination $ComfyUIPath) {
                 Write-Ok "ComfyUI installed at $ComfyUIPath."
-                Remove-Item -LiteralPath $archivePath -Force -ErrorAction SilentlyContinue
+                # Only delete the archive after extraction succeeded and
+                # ComfyUI\main.py is verified to exist.
+                if (Test-Path -LiteralPath $ComfyUIMain) {
+                    Remove-Item -LiteralPath $archivePath -Force -ErrorAction SilentlyContinue
+                }
             } else {
-                Write-Fail "ComfyUI installation failed. The downloaded archive was removed; run setup again to retry."
-                Remove-Item -LiteralPath $archivePath -Force -ErrorAction SilentlyContinue
+                # Keep the ~2 GB archive so the next run of setup can extract it
+                # again without downloading it again.
+                Write-Fail "ComfyUI installation failed. The downloaded archive was kept at $archivePath; run setup again to retry without downloading it again."
                 $Problems += "ComfyUI"
             }
         } else {

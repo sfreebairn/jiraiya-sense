@@ -128,13 +128,14 @@ class SetupComfyUIInstallTests(unittest.TestCase):
                 self.assertNotIn("Out-Host", line)
                 self.assertNotIn("|", line.replace("||", ""))
 
-    def test_extracts_with_7zip_or_installs_it_or_falls_back_to_tar(self) -> None:
+    def test_extracts_with_7zip_or_installs_it_without_tar_fallback(self) -> None:
         body = function_body(self.code, "Expand-ComfyArchive")
         self.assertIn("7z.exe", self.text)
         self.assertIn("7-Zip\\7z.exe", self.text)
         self.assertIn('"7zip.7zip"', body)
-        self.assertIn("tar.exe", body)
-        self.assertRegex(body, r'"-o\$parent"')
+        # Windows tar.exe cannot extract LZMA2 .7z archives.
+        self.assertNotIn("tar.exe", body)
+        self.assertRegex(body, r'"-o\$(parent|outDir)"')
 
     def test_extraction_avoids_double_nesting(self) -> None:
         body = function_body(self.code, "Expand-ComfyArchive")
