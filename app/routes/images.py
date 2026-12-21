@@ -139,8 +139,11 @@ def generate_message_image(
         # A previous photo may have left ComfyUI's checkpoint in VRAM; free it so
         # Ollama has the full GPU while it writes the image prompt.
         release_comfyui_memory_before_chat(app.state)
+        fallback_reason = None
+        fallback_reply_preview = None
 
         recent_messages = messages[max(0, target_index - 5) : target_index + 1]
+        recent_context = messages[max(0, target_index - 5) : target_index]
         characters = store.list_characters(story_id)
         prompt_messages = build_scene_image_prompt_messages(
             story,
@@ -182,6 +185,8 @@ def generate_message_image(
                     retry_exc,
                 )
                 reply = ""
+                fallback_reason = "both Ollama prompt attempts aborted"
+                fallback_reply_preview = "<no reply>"
 
         generated = parse_image_prompt_response(reply)
         positive = generated.get("positive_prompt") if generated else None
@@ -192,6 +197,15 @@ def generate_message_image(
             negative_prompt = negative.strip() if isinstance(negative, str) else DEFAULT_NEGATIVE_PROMPT
         else:
             from_model = False
+            reason = fallback_reason or "Ollama reply was empty or unusable"
+            preview = fallback_reply_preview
+            if preview is None:
+                preview = reply if isinstance(reply, str) else str(reply)
+            logger.warning(
+                "Using scene fallback prompt (%s); Ollama reply preview: %r",
+                reason,
+                preview[:200],
+            )
             positive_prompt = target_message.content.strip()
             negative_prompt = DEFAULT_NEGATIVE_PROMPT
         positive_prompt = finalize_scene_prompt(
@@ -200,6 +214,7 @@ def generate_message_image(
             characters,
             target_message,
             from_model=from_model,
+            recent_messages=recent_context,
         )
 
         if scene_person_count(target_message.content, positive_prompt, characters) >= 2:

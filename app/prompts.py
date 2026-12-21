@@ -58,23 +58,87 @@ def parse_json_object(text: str) -> dict | None:
 
 
 _POSITIVE_LABEL = re.compile(
-    r"^\s*(?:positive[ _-]?prompt|positive|prompt)\s*[:=]\s*(.+)$", re.IGNORECASE
+    r"^\s*[*_`~#>-]*(?:positive[ _-]?prompt|positive|prompt)"
+    r"[*_`~]*\s*[:=]\s*[*_`~]*(.*?)\s*$",
+    re.IGNORECASE,
 )
 _NEGATIVE_LABEL = re.compile(
-    r"^\s*(?:negative[ _-]?prompt|negative)\s*[:=]\s*(.+)$", re.IGNORECASE
+    r"^\s*[*_`~#>-]*(?:negative[ _-]?prompt|negative)"
+    r"[*_`~]*\s*[:=]\s*[*_`~]*(.*?)\s*$",
+    re.IGNORECASE,
 )
 _REFUSAL_START = re.compile(
-    r"^(?:sorry|i\s+can(?:no|')t|i\s+cannot|i\s+am\s+unable|i'm\s+unable|i\s+won't|"
+    r"^(?:sorry|apologies|i\s+apolog(?:ize|ise)|i\s+am\s+sorry|"
+    r"i\s+can(?:no|')t|i\s+cannot|i\s+am\s+unable|i'm\s+unable|i\s+won't|"
     r"i\s+will\s+not|as\s+an\s+ai|unfortunately)\b",
     re.IGNORECASE,
 )
 
 
 def _clean_prompt_text(text: str) -> str:
-    text = text.strip().strip(chr(96)).strip()
+    text = text.strip().strip("*_~`").strip()
     if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
         text = text[1:-1].strip()
     return " ".join(text.split())
+
+
+_PROMPT_KEYS = ("positive_prompt", "prompt", "positive", "description", "image_prompt")
+
+
+def _usable_prompt_value(value) -> str | None:
+    if isinstance(value, list):
+        if not value or not all(isinstance(item, str) for item in value):
+            return None
+        value = ", ".join(value)
+    if not isinstance(value, str):
+        return None
+    prompt = _clean_prompt_text(value).strip(" ,")
+    if not prompt or _REFUSAL_START.match(prompt):
+        return None
+    return prompt
+
+
+def _prompt_from_object(parsed: dict) -> dict | None:
+    values = {str(key).casefold(): value for key, value in parsed.items()}
+    for key in _PROMPT_KEYS:
+        if key not in values:
+            continue
+        prompt = _usable_prompt_value(values[key])
+        if prompt is None:
+            continue
+        if key == "positive_prompt" and isinstance(values[key], str):
+            return parsed
+        result = dict(parsed)
+        result["positive_prompt"] = prompt
+        return result
+    return None
+
+
+def _recover_truncated_prompt(text: str) -> str | None:
+    key_pattern = "|".join(re.escape(key) for key in _PROMPT_KEYS)
+    match = re.search(rf'"(?:{key_pattern})"\s*:\s*"', text, re.IGNORECASE)
+    if match is None:
+        return None
+    raw = text[match.end():]
+    escaped = False
+    end = None
+    for index, character in enumerate(raw):
+        if character == '"' and not escaped:
+            end = index
+            break
+        if character == "\\" and not escaped:
+            escaped = True
+        else:
+            escaped = False
+    if end is not None:
+        raw = raw[:end]
+    else:
+        raw = raw.rstrip("\\")
+    try:
+        value = json.loads('"' + raw + '"')
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return None
+    return _usable_prompt_value(value)
 
 
 def parse_image_prompt_response(text: str) -> dict | None:
@@ -91,11 +155,14 @@ def parse_image_prompt_response(text: str) -> dict | None:
 
     parsed = parse_json_object(text)
     if parsed is not None:
-        return parsed
+        return _prompt_from_object(parsed)
     stripped = text.strip()
     # A JSON array/string/number, or fenced content that is not an object,
     # is not a plain-text prompt.
-    if stripped[0] in '[{' or stripped.startswith(chr(96) * 3):
+    if stripped.startswith("{"):
+        recovered = _recover_truncated_prompt(stripped)
+        return {"positive_prompt": recovered} if recovered else None
+    if stripped[0] == "[" or stripped.startswith(chr(96) * 3):
         return None
     try:
         json.loads(stripped)
@@ -108,7 +175,8 @@ def parse_image_prompt_response(text: str) -> dict | None:
     negative: str | None = None
     labelled = False
     for line in stripped.splitlines():
-        if not line.strip() or line.strip().startswith(chr(96) * 3):
+        line = line.strip()
+        if not line or line.startswith(chr(96) * 3):
             continue
         neg_match = _NEGATIVE_LABEL.match(line)
         if neg_match:
@@ -120,6 +188,8 @@ def parse_image_prompt_response(text: str) -> dict | None:
             labelled = True
             positive_lines.append(_clean_prompt_text(pos_match.group(1)))
             continue
+        if not labelled and not positive_lines and line.endswith(":") and len(line.split()) <= 8:
+            continue
         if labelled and positive_lines and negative is None:
             positive_lines.append(_clean_prompt_text(line))
         elif not labelled:
@@ -128,10 +198,10 @@ def parse_image_prompt_response(text: str) -> dict | None:
     positive = ', '.join(part.strip(' ,') for part in positive_lines if part.strip(' ,'))
     if not positive:
         return None
+    if _REFUSAL_START.match(positive):
+        return None
     if not labelled:
-        # Unlabelled plain text must look like a comma-separated tag list,
-        # not prose or a refusal, otherwise fall back to the scene text.
-        if positive.count(',') < 2 or _REFUSAL_START.match(positive):
+        if positive.count(",") < 2 and len(positive.split()) < 6:
             return None
         if len(positive.split()) > 120:
             return None
@@ -198,6 +268,11 @@ def build_scene_image_prompt_messages(
         "medium wide shot' or 'three people, wide shot'. Keep everyone clearly "
         "visible; never use a close-up or portrait of only one person. Briefly "
         "describe each person's distinct appearance and relative position. "
+        "When people in the target scene are not in the Cast, use Story Memory, "
+        "Story setup, and recent story context for their appearance details. Do "
+        "not invent a different look or replace them with Cast members who are "
+        "not in the scene. Only describe Cast appearances for Cast members "
+        "present in the target scene. "
         "Do not write dialogue, quotes, narration, names only, thoughts, or story text. "
         "negative_prompt is a comma-separated list of things to avoid."
     )
@@ -207,10 +282,11 @@ def build_scene_image_prompt_messages(
         details.append("Story setup:\n" + setup_prompt.strip())
     if story.story_memory.strip():
         details.append("Story memory:\n" + story.story_memory.strip())
+    scene_characters = scene_cast_characters(characters, target_message, recent_messages)
     character_lines = [
         f"- {character.name}: {character.appearance.strip()}"
-        for character in characters
-        if character.appearance.strip()
+        for character in scene_characters
+        if getattr(character, "appearance", "").strip()
     ]
     if character_lines:
         details.append("Character appearances:\n" + "\n".join(character_lines))
@@ -403,6 +479,53 @@ def _prompt_headcount(text: str) -> int:
     return 0
 
 
+def _mentioned_characters(characters, text: str) -> list:
+    mentioned = []
+    for character in characters:
+        name = getattr(character, "name", "") or ""
+        if isinstance(name, str) and name.strip() and re.search(
+            rf"(?<!\w){re.escape(name.strip())}(?!\w)", text, re.IGNORECASE
+        ):
+            mentioned.append(character)
+    return mentioned
+
+
+def scene_cast_characters(characters, target_message, recent_messages=()) -> list:
+    """Select cast members relevant to the target message and recent context."""
+    cast = list(characters or ())
+    target_text = getattr(target_message, "content", "") or ""
+    mentioned = _mentioned_characters(cast, target_text)
+    if mentioned:
+        return mentioned
+    if len(cast) == 1:
+        return cast
+
+    earlier_messages = list(recent_messages or ())
+    if earlier_messages:
+        last_message = earlier_messages[-1]
+        same_target = last_message is target_message
+        target_id = getattr(target_message, "id", None)
+        last_id = getattr(last_message, "id", None)
+        if target_id is not None and last_id == target_id:
+            same_target = True
+        if (
+            target_id is None
+            and getattr(last_message, "content", None) == target_text
+            and getattr(last_message, "role", None) == getattr(target_message, "role", None)
+        ):
+            same_target = True
+        if same_target:
+            earlier_messages.pop()
+
+    for earlier in reversed(earlier_messages):
+        names = _mentioned_characters(
+            cast, getattr(earlier, "content", "") or ""
+        )
+        if names:
+            return names
+    return []
+
+
 def _person_count_label(count: int) -> str:
     for word, value in _NUMBER_WORDS.items():
         if value == count:
@@ -416,13 +539,7 @@ def scene_person_count(scene: str, prompt: str = "", characters=()) -> int:
     combined_text = f"{scene_text} {prompt or ''}"
     count = _explicit_person_count(combined_text)
 
-    named_characters = 0
-    for character in characters or ():
-        name = (getattr(character, "name", "") or "").strip()
-        if name and re.search(
-            rf"(?<!\w){re.escape(name)}(?!\w)", scene_text, re.IGNORECASE
-        ):
-            named_characters += 1
+    named_characters = len(_mentioned_characters(characters or (), scene_text))
     count = max(count, named_characters)
     if named_characters and re.search(r"\b(?:you|your)\b", scene_text, re.IGNORECASE):
         count = max(count, named_characters + 1)
@@ -524,6 +641,67 @@ def _mentions_style(prompt: str, style: str, prefix: str) -> bool:
     return bool(style) and (style.lower() in lowered or prefix.lower() in lowered)
 
 
+def _fallback_prompt(prefix: str, selected_characters, scene: str, characters) -> str:
+    scene_words = scene.split()
+    people = scene_person_count(scene, "", characters)
+    framing_reserve = 5 if people >= 2 else 0
+    prefix_words = len(prefix.split())
+    appearance_capacity = max(
+        0,
+        MAX_SCENE_PROMPT_WORDS
+        - prefix_words
+        - framing_reserve
+        - min(len(scene_words), 24),
+    )
+    appearances = []
+    for character in selected_characters:
+        name = (getattr(character, "name", "") or "").strip()
+        description = getattr(character, "appearance", "") or ""
+        description_words = description.split()[:15]
+        if description_words:
+            description_words[-1] = description_words[-1].rstrip(",;:.!?")
+        appearances.append((name, description_words))
+
+    def appearance_word_count() -> int:
+        return sum(
+            len(name.split()) + len(description_words)
+            for name, description_words in appearances
+        )
+
+    while appearance_word_count() > appearance_capacity:
+        candidates = [
+            item for item in appearances if item[1]
+        ]
+        if candidates:
+            longest = max(candidates, key=lambda item: len(item[1]))
+            longest[1].pop()
+        elif appearances:
+            appearances.pop()
+        else:
+            break
+
+    appearance_parts = []
+    for name, description_words in appearances:
+        description = " ".join(description_words)
+        if name and description:
+            appearance_parts.append(f"{name}: {description}")
+        elif name:
+            appearance_parts.append(name)
+        elif description:
+            appearance_parts.append(description)
+
+    appearance_word_total = sum(len(part.split()) for part in appearance_parts)
+    scene_budget = max(
+        0,
+        MAX_SCENE_PROMPT_WORDS
+        - prefix_words
+        - framing_reserve
+        - appearance_word_total,
+    )
+    scene_excerpt = " ".join(scene_words[:scene_budget])
+    return ", ".join(part for part in (prefix, ", ".join(appearance_parts), scene_excerpt) if part)
+
+
 def finalize_scene_prompt(
     positive_prompt: str,
     story,
@@ -531,6 +709,7 @@ def finalize_scene_prompt(
     target_message,
     *,
     from_model: bool,
+    recent_messages=(),
 ) -> str:
     """Put style, character appearance, and the scene first, within ~70 words.
 
@@ -545,16 +724,11 @@ def finalize_scene_prompt(
     prompt = " ".join((positive_prompt or "").split())
 
     if not from_model:
-        appearances = [
-            f"{character.name}: {character.appearance.strip()}"
-            if getattr(character, "name", "").strip()
-            else character.appearance.strip()
-            for character in characters
-            if character.appearance.strip()
-        ]
         scene = strip_dialogue(getattr(target_message, "content", "") or "")
-        parts = [part for part in (prefix, ", ".join(appearances), scene) if part]
-        prompt = ", ".join(parts)
+        selected_characters = scene_cast_characters(
+            characters, target_message, recent_messages
+        )
+        prompt = _fallback_prompt(prefix, selected_characters, scene, characters)
     elif prefix and not _mentions_style(prompt, style, prefix):
         prompt = f"{prefix}, {prompt}" if prompt else prefix
 
