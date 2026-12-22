@@ -374,7 +374,7 @@ def build_scene_image_prompt_messages(
         "mentioned in rumors, whispers, dialogue, memories, or off-screen). "
         "positive_prompt must be a comma-separated list of short, concrete English "
         "visual tags and descriptive phrases, at most 60 words, in this order: "
-        "visual style, headcount and framing, the visible subjects with concise "
+        "visual style, headcount and camera framing, the visible subjects with concise "
         "key appearance traits (hair, build, clothing—about 5-8 words per person, "
         "never copying long bios), their specific action, pose, expression, and "
         "interaction with each other, concrete props or objects in the scene, "
