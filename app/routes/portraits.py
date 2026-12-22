@@ -21,6 +21,7 @@ from app.routes.common import require_character_in_story, resolve_model
 from app.routes.images import (
     DEFAULT_NEGATIVE_PROMPT,
     IMAGE_FILENAME,
+    _flux_generate_options,
     _setting,
     _supports_keyword,
 )
@@ -240,6 +241,8 @@ def _render_portrait_image(
             options["progress_callback"] = (
                 lambda step, total: progress.set_render_step(progress_token, step, total)
             )
+        if _setting(settings, "comfyui_engine", "sdxl").lower() == "flux":
+            options.update(_flux_generate_options(settings))
         return generate_image(
             positive_prompt,
             DEFAULT_NEGATIVE_PROMPT,

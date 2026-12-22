@@ -17,6 +17,14 @@ class Settings:
     image_backend_url: str = "http://127.0.0.1:8188"
     comfyui_url: str = "http://127.0.0.1:8188"
     comfyui_checkpoint: str = ""
+    comfyui_engine: str = "sdxl"
+    comfyui_flux_unet: str = ""
+    comfyui_flux_clip_t5: str = "t5-v1_1-xxl-encoder-Q4_K_M.gguf"
+    comfyui_flux_clip_l: str = "clip_l.safetensors"
+    comfyui_flux_vae: str = "ae.safetensors"
+    comfyui_flux_guidance: float = 3.5
+    comfyui_flux_lora: str = ""
+    comfyui_flux_lora_strength: float = 0.85
     images_dir: str = "data/images"
     data_dir: str = "data"
     db_path: str = "data/jiraiya_sense.db"
@@ -63,6 +71,8 @@ def load_settings() -> Settings:
 
     data_dir = _env("DATA_DIR", Settings.data_dir)
     image_backend_url = _env("IMAGE_BACKEND_URL", Settings.image_backend_url)
+    raw_engine = _env("COMFYUI_ENGINE", Settings.comfyui_engine).lower()
+    comfyui_engine = raw_engine if raw_engine in {"sdxl", "flux"} else "sdxl"
     return Settings(
         host=_env("JIRAIYA_HOST", Settings.host),
         port=port,
@@ -71,6 +81,18 @@ def load_settings() -> Settings:
         image_backend_url=image_backend_url,
         comfyui_url=_env("COMFYUI_URL", image_backend_url),
         comfyui_checkpoint=_env("COMFYUI_CHECKPOINT", Settings.comfyui_checkpoint),
+        comfyui_engine=comfyui_engine,
+        comfyui_flux_unet=_env("COMFYUI_FLUX_UNET", Settings.comfyui_flux_unet),
+        comfyui_flux_clip_t5=_env("COMFYUI_FLUX_CLIP_T5", Settings.comfyui_flux_clip_t5),
+        comfyui_flux_clip_l=_env("COMFYUI_FLUX_CLIP_L", Settings.comfyui_flux_clip_l),
+        comfyui_flux_vae=_env("COMFYUI_FLUX_VAE", Settings.comfyui_flux_vae),
+        comfyui_flux_guidance=_env_float(
+            "COMFYUI_FLUX_GUIDANCE", Settings.comfyui_flux_guidance
+        ),
+        comfyui_flux_lora=_env("COMFYUI_FLUX_LORA", Settings.comfyui_flux_lora),
+        comfyui_flux_lora_strength=_env_float(
+            "COMFYUI_FLUX_LORA_STRENGTH", Settings.comfyui_flux_lora_strength
+        ),
         images_dir=_env(
             "IMAGES_DIR", f"{data_dir.rstrip('/\\\\')}/images"
         ),

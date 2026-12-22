@@ -15,6 +15,7 @@
 
 .EXAMPLE
     .\start.bat
+    .\start.bat -ImageEngine flux
     .\start.bat -SkipComfyUI
     .\start.bat -ComfyUIPath "D:\AI\ComfyUI_windows_portable"
     .\start.bat -CheckpointFile "other_sdxl_model.safetensors"
@@ -24,7 +25,9 @@ param(
     [string]$ComfyUIPath = "",
     [switch]$SkipComfyUI,
     [int]$Port = 8000,
-    [string]$CheckpointFile = "lustifySDXLNSFWSFW_v20.safetensors"
+    [string]$CheckpointFile = "lustifySDXLNSFWSFW_v20.safetensors",
+    [ValidateSet("", "sdxl", "flux")]
+    [string]$ImageEngine = ""
 )
 
 $ErrorActionPreference = "Continue"
@@ -104,6 +107,15 @@ if (-not (Test-Path -LiteralPath $VenvPython)) {
     exit 1
 }
 
+if ($PSBoundParameters.ContainsKey("ImageEngine") -and -not [string]::IsNullOrWhiteSpace($ImageEngine)) {
+    $env:COMFYUI_ENGINE = $ImageEngine.Trim().ToLowerInvariant()
+} elseif ([string]::IsNullOrWhiteSpace($env:COMFYUI_ENGINE)) {
+    $env:COMFYUI_ENGINE = "sdxl"
+} else {
+    $env:COMFYUI_ENGINE = $env:COMFYUI_ENGINE.Trim().ToLowerInvariant()
+}
+Write-Host "Image engine: $($env:COMFYUI_ENGINE)"
+
 # Pin the image checkpoint so a shared ComfyUI folder that also holds other
 # projects' checkpoints (sorted first alphabetically) does not get picked.
 if ($PSBoundParameters.ContainsKey("CheckpointFile") -and -not [string]::IsNullOrWhiteSpace($CheckpointFile)) {
@@ -117,23 +129,33 @@ if ($PSBoundParameters.ContainsKey("CheckpointFile") -and -not [string]::IsNullO
 } else {
     $env:COMFYUI_CHECKPOINT = $env:COMFYUI_CHECKPOINT.Trim()
 }
-Write-Host "Image checkpoint: $($env:COMFYUI_CHECKPOINT)"
-
-# Lustify SDXL v2.0 settings: 768x768, DPM++ 2M SDE with the Karras
-# scheduler, 24 steps, CFG 5.0. Each value is only set when the matching
-# environment variable is unset or blank, so user overrides are kept.
-$lustifyDefaults = [ordered]@{
-    "COMFYUI_WIDTH"     = "768"
-    "COMFYUI_HEIGHT"    = "768"
-    "COMFYUI_STEPS"     = "24"
-    "COMFYUI_CFG"       = "5.0"
-    "COMFYUI_SAMPLER"   = "dpmpp_2m_sde"
-    "COMFYUI_SCHEDULER" = "karras"
+if ($env:COMFYUI_ENGINE -eq "flux") {
+    $engineDefaults = [ordered]@{
+        "COMFYUI_WIDTH"     = "768"
+        "COMFYUI_HEIGHT"    = "768"
+        "COMFYUI_STEPS"     = "20"
+        "COMFYUI_CFG"       = "1.0"
+        "COMFYUI_SAMPLER"   = "euler"
+        "COMFYUI_SCHEDULER" = "simple"
+    }
+} else {
+    Write-Host "Image checkpoint: $($env:COMFYUI_CHECKPOINT)"
+    # Lustify SDXL v2.0 settings: 768x768, DPM++ 2M SDE with the Karras
+    # scheduler, 24 steps, CFG 5.0. Each value is only set when the matching
+    # environment variable is unset or blank, so user overrides are kept.
+    $engineDefaults = [ordered]@{
+        "COMFYUI_WIDTH"     = "768"
+        "COMFYUI_HEIGHT"    = "768"
+        "COMFYUI_STEPS"     = "24"
+        "COMFYUI_CFG"       = "5.0"
+        "COMFYUI_SAMPLER"   = "dpmpp_2m_sde"
+        "COMFYUI_SCHEDULER" = "karras"
+    }
 }
-foreach ($name in $lustifyDefaults.Keys) {
+foreach ($name in $engineDefaults.Keys) {
     $current = [Environment]::GetEnvironmentVariable($name, "Process")
     if ([string]::IsNullOrWhiteSpace($current)) {
-        [Environment]::SetEnvironmentVariable($name, $lustifyDefaults[$name], "Process")
+        [Environment]::SetEnvironmentVariable($name, $engineDefaults[$name], "Process")
     }
 }
 Write-Host ("Image settings: {0}x{1}, {2} steps, CFG {3}, {4}/{5}" -f $env:COMFYUI_WIDTH, $env:COMFYUI_HEIGHT, $env:COMFYUI_STEPS, $env:COMFYUI_CFG, $env:COMFYUI_SAMPLER, $env:COMFYUI_SCHEDULER)
