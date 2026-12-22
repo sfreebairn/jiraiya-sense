@@ -32,6 +32,8 @@ class FluxConfigTests(unittest.TestCase):
         self.assertAlmostEqual(settings.comfyui_flux_guidance, 3.5)
         self.assertEqual(settings.comfyui_flux_lora, "")
         self.assertAlmostEqual(settings.comfyui_flux_lora_strength, 0.85)
+        self.assertEqual(settings.comfyui_flux_steps, 18)
+        self.assertAlmostEqual(settings.comfyui_timeout, 900.0)
 
     def test_env_overrides_enable_flux_engine(self) -> None:
         env = {
@@ -281,6 +283,7 @@ class FluxRouteIntegrationTests(unittest.TestCase):
         self.assertEqual(call["flux_unet"], "flux1-dev-Q4_K_S.gguf")
         self.assertEqual(call["flux_lora"], "style.safetensors")
         self.assertAlmostEqual(call["flux_lora_strength"], 0.9)
+        self.assertEqual(call["steps"], 18)
         self.assertNotIn("reference_images", call)
 
     def test_portrait_route_passes_flux_engine_options(self) -> None:
@@ -372,6 +375,29 @@ class FluxRouteIntegrationTests(unittest.TestCase):
         self.assertEqual(ks["sampler_name"], "euler")
         self.assertEqual(ks["scheduler"], "simple")
         self.assertAlmostEqual(ks["cfg"], 1.0)
+
+    def test_timeout_cancels_inflight_comfyui_prompt(self) -> None:
+        cancelled: list[str] = []
+
+        class SlowClient(ComfyUIClient):
+            def _json(self, method: str, path: str, **kwargs):
+                if path == "/prompt":
+                    return {"prompt_id": "slow-1"}
+                return {}
+
+            def _cancel_prompt(self, prompt_id: str) -> None:
+                cancelled.append(prompt_id)
+
+        client = SlowClient("http://127.0.0.1:8188", poll_interval=0.01, generation_timeout=0.02)
+        with self.assertRaises(Exception) as ctx:
+            client.generate_image(
+                "A harbour.",
+                "",
+                engine="flux",
+                flux_unet="flux1-dev-Q4_K_S.gguf",
+            )
+        self.assertIn("timed out", str(ctx.exception).lower())
+        self.assertEqual(cancelled, ["slow-1"])
 
     def test_ui_uses_narrative_model_friendly_names_and_art_engine_selectors(self) -> None:
         html = (REPO_ROOT / "app" / "static" / "index.html").read_text(encoding="utf-8")

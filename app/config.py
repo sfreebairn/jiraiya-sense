@@ -25,6 +25,8 @@ class Settings:
     comfyui_flux_guidance: float = 3.5
     comfyui_flux_lora: str = ""
     comfyui_flux_lora_strength: float = 0.85
+    comfyui_flux_steps: int = 18
+    comfyui_timeout: float = 900.0
     images_dir: str = "data/images"
     data_dir: str = "data"
     db_path: str = "data/jiraiya_sense.db"
@@ -92,6 +94,12 @@ def load_settings() -> Settings:
         comfyui_flux_lora=_env("COMFYUI_FLUX_LORA", Settings.comfyui_flux_lora),
         comfyui_flux_lora_strength=_env_float(
             "COMFYUI_FLUX_LORA_STRENGTH", Settings.comfyui_flux_lora_strength
+        ),
+        comfyui_flux_steps=_env_int(
+            "COMFYUI_FLUX_STEPS", Settings.comfyui_flux_steps
+        ),
+        comfyui_timeout=_env_float(
+            "COMFYUI_TIMEOUT", Settings.comfyui_timeout
         ),
         images_dir=_env(
             "IMAGES_DIR", f"{data_dir.rstrip('/\\\\')}/images"

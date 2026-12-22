@@ -315,7 +315,12 @@ def generate_message_image(
         settings = app.state.settings
         width = request.width if request and request.width is not None else _setting(settings, "comfyui_width", 768)
         height = request.height if request and request.height is not None else _setting(settings, "comfyui_height", 768)
-        steps = request.steps if request and request.steps is not None else _setting(settings, "comfyui_steps", 20)
+        default_steps = (
+            _setting(settings, "comfyui_flux_steps", 18)
+            if image_engine == "flux"
+            else _setting(settings, "comfyui_steps", 20)
+        )
+        steps = request.steps if request and request.steps is not None else default_steps
         cfg = request.cfg if request and request.cfg is not None else _setting(settings, "comfyui_cfg", 7.0)
         sampler_name = (
             request.sampler_name

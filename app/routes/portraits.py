@@ -210,9 +210,18 @@ def _render_portrait_image(
 ) -> bytes:
     settings = app.state.settings
     checkpoint = resolve_model(getattr(settings, "comfyui_checkpoint", "")) or None
+    effective_engine = (
+        (image_engine or "").strip().lower()
+        if (image_engine or "").strip().lower() in {"sdxl", "flux"}
+        else _setting(settings, "comfyui_engine", "sdxl").lower()
+    )
     width = _setting(settings, "comfyui_width", 768)
     height = _setting(settings, "comfyui_height", 768)
-    steps = _setting(settings, "comfyui_steps", 20)
+    steps = (
+        _setting(settings, "comfyui_flux_steps", 18)
+        if effective_engine == "flux"
+        else _setting(settings, "comfyui_steps", 20)
+    )
     cfg = _setting(settings, "comfyui_cfg", 7.0)
     sampler_name = _setting(settings, "comfyui_sampler", "euler")
     scheduler = _setting(settings, "comfyui_scheduler", "normal")
@@ -242,11 +251,6 @@ def _render_portrait_image(
             options["progress_callback"] = (
                 lambda step, total: progress.set_render_step(progress_token, step, total)
             )
-        effective_engine = (
-            (image_engine or "").strip().lower()
-            if (image_engine or "").strip().lower() in {"sdxl", "flux"}
-            else _setting(settings, "comfyui_engine", "sdxl").lower()
-        )
         if effective_engine == "flux":
             options.update(_flux_generate_options(settings))
         return generate_image(

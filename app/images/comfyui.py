@@ -30,7 +30,7 @@ class ComfyUIClient:
         timeout: float = 300.0,
         transport: httpx.BaseTransport | None = None,
         poll_interval: float = 0.5,
-        generation_timeout: float = 300.0,
+        generation_timeout: float = 900.0,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
@@ -470,10 +470,12 @@ class ComfyUIClient:
                 )
         listener = None
         prompt_request = {"prompt": workflow}
+        last_progress_at = [0.0]
         if progress_callback is not None and self.transport is None:
             client_id = uuid.uuid4().hex
 
             def on_progress(step: int, total: int, prompt_id: str | None) -> None:
+                last_progress_at[0] = time.monotonic()
                 progress_callback(step, total)
 
             listener = ComfyProgressListener(self.base_url, client_id, on_progress)
@@ -489,6 +491,11 @@ class ComfyUIClient:
 
             deadline = time.monotonic() + self.generation_timeout
             while True:
+                if last_progress_at[0] > 0.0:
+                    deadline = max(
+                        deadline,
+                        last_progress_at[0] + min(self.generation_timeout, 180.0),
+                    )
                 history = self._json("GET", f"/history/{prompt_id}")
                 entry = history.get(prompt_id)
                 if isinstance(entry, dict):
@@ -514,11 +521,21 @@ class ComfyUIClient:
                                     return response.content
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
+                    self._cancel_prompt(prompt_id)
                     raise ComfyUIError("ComfyUI image generation timed out")
                 time.sleep(min(self.poll_interval, remaining))
         finally:
             if listener is not None:
                 listener.stop()
+
+    def _cancel_prompt(self, prompt_id: str) -> None:
+        """Best-effort removal/interrupt of a timed-out ComfyUI job so the queue stays clear."""
+        try:
+            with httpx.Client(timeout=5.0, transport=self.transport) as client:
+                client.post(f"{self.base_url}/queue", json={"delete": [prompt_id]})
+                client.post(f"{self.base_url}/interrupt")
+        except Exception as exc:
+            logger.debug("ComfyUI timeout cancel skipped: %s", exc)
 
     def free_memory(self) -> bool:
         """Ask ComfyUI to unload its models and free VRAM (POST /free).
