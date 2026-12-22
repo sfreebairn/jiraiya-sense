@@ -404,7 +404,19 @@ class ComfyUIClient:
                 raise ComfyUIError(
                     "No Flux GGUF UNet model is installed in ComfyUI/models/unet/"
                 )
-            flux_scheduler = "simple" if not scheduler or scheduler == "normal" else scheduler
+            # When switching to Flux mid-session from an SDXL server launch,
+            # SDXL's dpmpp_2m_sde/karras defaults hurt Flux quality; fall back
+            # to Flux's standard euler/simple pair.
+            flux_sampler = (
+                "euler"
+                if not sampler_name or sampler_name in {"dpmpp_2m_sde", "dpmpp_2m"}
+                else sampler_name
+            )
+            flux_scheduler = (
+                "simple"
+                if not scheduler or scheduler in {"normal", "karras"}
+                else scheduler
+            )
             workflow = self.build_flux_workflow(
                 positive_prompt,
                 unet_name=resolved_unet,
@@ -416,7 +428,7 @@ class ComfyUIClient:
                 steps=steps,
                 guidance=flux_guidance,
                 seed=seed,
-                sampler_name=sampler_name or "euler",
+                sampler_name=flux_sampler,
                 scheduler=flux_scheduler,
                 lora_name=flux_lora,
                 lora_strength=flux_lora_strength,

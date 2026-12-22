@@ -297,6 +297,94 @@ class FluxRouteIntegrationTests(unittest.TestCase):
         self.assertIn("$ImageEngine", script)
         self.assertIn("COMFYUI_ENGINE", script)
 
+    def test_per_story_image_engine_overrides_server_default_in_routes(self) -> None:
+        # Server default is flux in this fixture; override one story to sdxl.
+        create_resp = self.client.post(
+            "/api/stories",
+            json={"title": "SDXL Override", "image_engine": "sdxl"},
+        )
+        self.assertEqual(create_resp.status_code, 201, create_resp.text)
+        story_data = create_resp.json()["story"]
+        self.assertEqual(story_data["image_engine"], "sdxl")
+        story_id = story_data["id"]
+
+        msg = self.store.append_message(story_id, "assistant", "Sunlight hits the courtyard.")
+        img_resp = self.client.post(f"/api/stories/{story_id}/messages/{msg.id}/image")
+        self.assertEqual(img_resp.status_code, 200, img_resp.text)
+        self.assertEqual(len(self.comfy.generate_calls), 1)
+        self.assertNotIn("engine", self.comfy.generate_calls[0])
+
+        # Switch the same story to flux via PATCH and confirm Flux is used next.
+        patch_resp = self.client.patch(
+            f"/api/stories/{story_id}",
+            json={"image_engine": "flux"},
+        )
+        self.assertEqual(patch_resp.status_code, 200, patch_resp.text)
+        self.assertEqual(patch_resp.json()["story"]["image_engine"], "flux")
+
+        img_resp2 = self.client.post(f"/api/stories/{story_id}/messages/{msg.id}/image")
+        self.assertEqual(img_resp2.status_code, 200, img_resp2.text)
+        self.assertEqual(self.comfy.generate_calls[-1]["engine"], "flux")
+
+        # Reject invalid image_engine values cleanly.
+        bad_resp = self.client.patch(
+            f"/api/stories/{story_id}",
+            json={"image_engine": "invalid_engine"},
+        )
+        self.assertEqual(bad_resp.status_code, 400)
+
+    def test_flux_generate_uses_flux_safe_sampler_even_when_sdxl_defaults_passed(self) -> None:
+        captured: list[dict] = []
+
+        class RecordingClient(ComfyUIClient):
+            def _json(self, method: str, path: str, **kwargs):
+                if path == "/prompt":
+                    captured.append(kwargs["json"]["prompt"])
+                    return {"prompt_id": "p1"}
+                if path == "/history/p1":
+                    return {
+                        "p1": {
+                            "outputs": {
+                                "10": {"images": [{"filename": "out.png", "subfolder": "", "type": "output"}]}
+                            }
+                        }
+                    }
+                return {}
+
+            def _request(self, method: str, path: str, **kwargs):
+                class Resp:
+                    content = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+
+                return Resp()
+
+        client = RecordingClient("http://127.0.0.1:8188")
+        client.generate_image(
+            "A glowing harbour at dusk.",
+            "blurry",
+            engine="flux",
+            flux_unet="flux1-dev-Q4_K_S.gguf",
+            sampler_name="dpmpp_2m_sde",
+            scheduler="karras",
+            cfg=5.0,
+        )
+        self.assertEqual(len(captured), 1)
+        ks = captured[0]["8"]["inputs"]
+        self.assertEqual(ks["sampler_name"], "euler")
+        self.assertEqual(ks["scheduler"], "simple")
+        self.assertAlmostEqual(ks["cfg"], 1.0)
+
+    def test_ui_uses_narrative_model_friendly_names_and_art_engine_selectors(self) -> None:
+        html = (REPO_ROOT / "app" / "static" / "index.html").read_text(encoding="utf-8")
+        js = (REPO_ROOT / "app" / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("Narrative model", html)
+        self.assertIn('id="art-engine-select"', html)
+        self.assertIn('id="edit-art-engine"', html)
+        self.assertIn('id="edit-model-select"', html)
+        self.assertIn("Art engine", html)
+        self.assertIn("formatModelDisplayName", js)
+        self.assertIn("Server default (", js)
+        self.assertNotIn("innerHTML", js)
+
 
 if __name__ == "__main__":
     unittest.main()

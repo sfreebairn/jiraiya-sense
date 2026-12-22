@@ -70,6 +70,13 @@ def _maybe_copy_player_character(store, story_id: int) -> None:
     )
 
 
+def _normalize_image_engine(value: str | None) -> str:
+    cleaned = (value or "").strip().lower()
+    if cleaned in {"", "sdxl", "flux"}:
+        return cleaned
+    raise ValueError(f"Unsupported image engine: {value!r}")
+
+
 @router.post("/api/stories", status_code=201)
 def create_story(http_request: Request, request: CreateStoryRequest) -> dict:
     if not request.title.strip():
@@ -78,6 +85,7 @@ def create_story(http_request: Request, request: CreateStoryRequest) -> dict:
         structure_mode = normalize_structure_mode(
             request.structure_mode, default=NarrativeStructure.FREEFORM
         )
+        image_engine = _normalize_image_engine(request.image_engine)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     initial_bible = ""
@@ -91,6 +99,7 @@ def create_story(http_request: Request, request: CreateStoryRequest) -> dict:
         style=request.visual_style or "photorealistic",
         model=request.model or "",
         story_bible=initial_bible,
+        image_engine=image_engine,
     )
     if request.characters:
         for item in request.characters:
@@ -224,6 +233,13 @@ def surprise_story(http_request: Request, request: SurpriseStoryRequest | None =
     )
     story_bible_json = parsed_bible.to_json()
 
+    try:
+        surprise_engine = _normalize_image_engine(
+            request.image_engine if request else None
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     story = store.create_story(
         title.strip(),
         setup_prompt=setup_prompt.strip(),
@@ -231,6 +247,7 @@ def surprise_story(http_request: Request, request: SurpriseStoryRequest | None =
         style=visual_style,
         model=used_model,
         story_bible=story_bible_json,
+        image_engine=surprise_engine,
     )
     for character in characters:
         store.add_character(
@@ -284,6 +301,11 @@ def update_story(http_request: Request, story_id: int, request: UpdateStoryReque
     }
     if "visual_style" in updates:
         updates["style"] = updates.pop("visual_style")
+    if "image_engine" in updates:
+        try:
+            updates["image_engine"] = _normalize_image_engine(updates["image_engine"])
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     try:
         story = store.update_story(story_id, **updates)
     except ValueError as exc:

@@ -24,6 +24,7 @@
     setupInput: document.getElementById("setup-prompt-input"),
     structureSelect: document.getElementById("story-structure-select"),
     styleSelect: document.getElementById("visual-style-select"),
+    artEngineSelect: document.getElementById("art-engine-select"),
     surpriseConceptInput: document.getElementById("surprise-concept-input"),
     surpriseConceptButton: document.getElementById("surprise-concept-button"),
     modelSelect: document.getElementById("model-select"),
@@ -58,6 +59,8 @@
     editSetupPrompt: document.getElementById("edit-setup-prompt"),
     editStoryMemory: document.getElementById("edit-story-memory"),
     editVisualStyle: document.getElementById("edit-visual-style"),
+    editArtEngine: document.getElementById("edit-art-engine"),
+    editModelSelect: document.getElementById("edit-model-select"),
     storyMemoryStatus: document.getElementById("story-memory-status"),
     autoMemoryButton: document.getElementById("auto-memory-button"),
     characterList: document.getElementById("character-list"),
@@ -92,6 +95,8 @@
     imagePrompts: {},
     imageReferences: {},
     preferredModel: "",
+    installedModels: [],
+    serverArtEngine: "sdxl",
     playerProfile: null,
   };
 
@@ -865,6 +870,12 @@
       elements.editSetupPrompt.value = data.story.setup_prompt || "";
       elements.editStoryMemory.value = data.story.story_memory || "";
       elements.editVisualStyle.value = data.story.visual_style || "photorealistic";
+      if (elements.editArtEngine) {
+        elements.editArtEngine.value = data.story.image_engine || "";
+      }
+      if (elements.editModelSelect) {
+        syncStoryModelSelect(data.story.model || "");
+      }
       resetCharacterForm();
       elements.emptyState.hidden = true;
       elements.chatView.hidden = false;
@@ -887,19 +898,101 @@
     }
   }
 
+  function formatModelDisplayName(rawName) {
+    const cleaned = (rawName || "").trim();
+    if (!cleaned) {
+      return "";
+    }
+    const colonIndex = cleaned.lastIndexOf(":");
+    const hasTag = colonIndex > cleaned.lastIndexOf("/");
+    let base = hasTag ? cleaned.slice(0, colonIndex) : cleaned;
+    const tag = hasTag ? cleaned.slice(colonIndex + 1).trim() : "";
+    const slashIndex = base.lastIndexOf("/");
+    if (slashIndex !== -1) {
+      base = base.slice(slashIndex + 1);
+    }
+    const underscoreIndex = base.indexOf("_");
+    if (underscoreIndex > 0 && underscoreIndex < base.length - 1) {
+      base = base.slice(underscoreIndex + 1);
+    }
+    base = base.replace(/[-_]?gguf$/i, "").replace(/[-_]+/g, " ").trim();
+    if (!base) {
+      return cleaned;
+    }
+    if (tag && tag.toLowerCase() !== "latest") {
+      return `${base} (${tag})`;
+    }
+    return base;
+  }
+
+  function artEngineLabel(engine) {
+    return (engine || "").toLowerCase() === "flux" ? "Flux.1" : "SDXL";
+  }
+
+  function updateArtEngineDefaultLabels() {
+    const label = `Server default (${artEngineLabel(state.serverArtEngine)})`;
+    for (const select of [elements.artEngineSelect, elements.editArtEngine]) {
+      if (!select) {
+        continue;
+      }
+      const defaultOpt = select.querySelector('option[value=""]');
+      if (defaultOpt) {
+        defaultOpt.textContent = label;
+      }
+    }
+  }
+
+  async function loadArtEngineInfo() {
+    try {
+      const response = await fetch("/api/images/health", { cache: "no-store" });
+      if (!response.ok) {
+        return;
+      }
+      const data = await response.json();
+      if (data && typeof data.engine === "string" && data.engine.trim()) {
+        state.serverArtEngine = data.engine.trim().toLowerCase();
+        updateArtEngineDefaultLabels();
+      }
+    } catch (error) {
+      return;
+    }
+  }
+
+  function populateModelOptions(selectEl, models, defaultModelName) {
+    if (!selectEl) {
+      return;
+    }
+    const defaultOption = document.createElement("option");
+    defaultOption.value = "";
+    const friendlyDefault = formatModelDisplayName(defaultModelName);
+    defaultOption.textContent = friendlyDefault
+      ? `Server default (${friendlyDefault})`
+      : "Server default (narrative model)";
+    selectEl.replaceChildren(defaultOption);
+    for (const model of models) {
+      const option = document.createElement("option");
+      option.value = model;
+      option.textContent = formatModelDisplayName(model);
+      selectEl.append(option);
+    }
+  }
+
+  function syncStoryModelSelect(selectedModel) {
+    if (!elements.editModelSelect) {
+      return;
+    }
+    const models = state.installedModels.slice();
+    if (selectedModel && !models.includes(selectedModel)) {
+      models.push(selectedModel);
+    }
+    populateModelOptions(elements.editModelSelect, models, state.preferredModel);
+    elements.editModelSelect.value = selectedModel || "";
+  }
+
   async function loadModels() {
     try {
       const data = await request("/api/models");
-      const defaultOption = document.createElement("option");
-      defaultOption.value = "";
-      defaultOption.textContent = "Default model";
-      elements.modelSelect.replaceChildren(defaultOption);
-      for (const model of data.models) {
-        const option = document.createElement("option");
-        option.value = model;
-        option.textContent = model;
-        elements.modelSelect.append(option);
-      }
+      state.installedModels = Array.isArray(data.models) ? data.models.slice() : [];
       if (data.models.includes(data.default_model)) {
         state.preferredModel = data.default_model;
       } else if (data.models.length > 0) {
@@ -907,7 +1000,9 @@
       } else {
         state.preferredModel = "";
       }
+      populateModelOptions(elements.modelSelect, data.models, state.preferredModel);
       elements.modelSelect.value = state.preferredModel;
+      syncStoryModelSelect(state.story ? state.story.model || "" : "");
       if (elements.modelSelectorGroup) {
         elements.modelSelectorGroup.hidden = data.models.length <= 1;
       }
@@ -915,7 +1010,7 @@
       elements.modelSelect.replaceChildren();
       const defaultOption = document.createElement("option");
       defaultOption.value = "";
-      defaultOption.textContent = "Default model";
+      defaultOption.textContent = "Server default (narrative model)";
       elements.modelSelect.append(defaultOption);
     }
   }
@@ -997,8 +1092,14 @@
     if (elements.structureSelect && elements.structureSelect.value) {
       body.structure_mode = elements.structureSelect.value;
     }
+    if (elements.artEngineSelect && elements.artEngineSelect.value) {
+      body.image_engine = elements.artEngineSelect.value;
+    }
     if (elements.modelSelect.value) {
       body.model = elements.modelSelect.value;
+    }
+    if (elements.artEngineSelect && elements.artEngineSelect.value) {
+      body.image_engine = elements.artEngineSelect.value;
     }
     const characters = [];
     if (elements.initialCharactersList) {
@@ -1055,6 +1156,9 @@
     }
     if (elements.structureSelect && elements.structureSelect.value) {
       body.structure_mode = elements.structureSelect.value;
+    }
+    if (elements.artEngineSelect && elements.artEngineSelect.value) {
+      body.image_engine = elements.artEngineSelect.value;
     }
 
     button.disabled = true;
@@ -1832,14 +1936,21 @@
     }
     const targetStoryId = state.story.id;
     try {
+      const payload = {
+        setup_prompt: elements.editSetupPrompt.value,
+        story_memory: elements.editStoryMemory.value,
+        visual_style: elements.editVisualStyle.value,
+      };
+      if (elements.editArtEngine) {
+        payload.image_engine = elements.editArtEngine.value;
+      }
+      if (elements.editModelSelect) {
+        payload.model = elements.editModelSelect.value;
+      }
       const data = await request(`/api/stories/${targetStoryId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          setup_prompt: elements.editSetupPrompt.value,
-          story_memory: elements.editStoryMemory.value,
-          visual_style: elements.editVisualStyle.value,
-        }),
+        body: JSON.stringify(payload),
       });
       if (!state.story || state.story.id !== targetStoryId) {
         await refreshStories();
@@ -2239,6 +2350,12 @@
       elements.editStoryMemory.value = state.story.story_memory || "";
       elements.editVisualStyle.value =
         state.story.visual_style || "photorealistic";
+      if (elements.editArtEngine) {
+        elements.editArtEngine.value = state.story.image_engine || "";
+      }
+      if (elements.editModelSelect) {
+        syncStoryModelSelect(state.story.model || "");
+      }
       elements.storyMemoryStatus.textContent = "";
       if (elements.storyBibleStatus) {
         elements.storyBibleStatus.textContent = "";
@@ -2375,6 +2492,7 @@
   renderStoryList();
   refreshStories();
   loadModels();
+  loadArtEngineInfo();
   updateServerStatus();
 })();
 

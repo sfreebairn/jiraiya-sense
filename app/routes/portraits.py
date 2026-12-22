@@ -206,6 +206,7 @@ def _render_portrait_image(
     unload_model: str,
     *,
     story_id: int | None = None,
+    image_engine: str = "",
 ) -> bytes:
     settings = app.state.settings
     checkpoint = resolve_model(getattr(settings, "comfyui_checkpoint", "")) or None
@@ -241,7 +242,12 @@ def _render_portrait_image(
             options["progress_callback"] = (
                 lambda step, total: progress.set_render_step(progress_token, step, total)
             )
-        if _setting(settings, "comfyui_engine", "sdxl").lower() == "flux":
+        effective_engine = (
+            (image_engine or "").strip().lower()
+            if (image_engine or "").strip().lower() in {"sdxl", "flux"}
+            else _setting(settings, "comfyui_engine", "sdxl").lower()
+        )
+        if effective_engine == "flux":
             options.update(_flux_generate_options(settings))
         return generate_image(
             positive_prompt,
@@ -309,7 +315,11 @@ def generate_character_portrait(
     )
     unload_model = resolve_model(story.model, app.state.settings.ollama_model)
     png_bytes = _render_portrait_image(
-        app, positive_prompt, unload_model, story_id=story_id
+        app,
+        positive_prompt,
+        unload_model,
+        story_id=story_id,
+        image_engine=getattr(story, "image_engine", ""),
     )
 
     old_path = character.reference_image_path

@@ -201,7 +201,12 @@ def generate_message_image(
             for character in characters
             if store.get_character_role(character.id).strip()
         }
-        image_engine = _setting(app.state.settings, "comfyui_engine", "sdxl").lower()
+        story_engine = (getattr(story, "image_engine", "") or "").strip().lower()
+        image_engine = (
+            story_engine
+            if story_engine in {"sdxl", "flux"}
+            else _setting(app.state.settings, "comfyui_engine", "sdxl").lower()
+        )
         prompt_messages = build_scene_image_prompt_messages(
             story,
             characters,

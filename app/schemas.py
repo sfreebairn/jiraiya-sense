@@ -30,6 +30,7 @@ class CreateStoryRequest(BaseModel):
     model: str | None = None
     characters: list[InitialCharacter] | None = None
     structure_mode: str | None = None
+    image_engine: str | None = None
 
 
 class SurpriseStoryRequest(BaseModel):
@@ -37,6 +38,7 @@ class SurpriseStoryRequest(BaseModel):
     model: str | None = None
     visual_style: str | None = None
     structure_mode: str | None = None
+    image_engine: str | None = None
     options: dict | None = None
 
 
@@ -46,6 +48,7 @@ class UpdateStoryRequest(BaseModel):
     story_memory: str | None = None
     visual_style: str | None = None
     model: str | None = None
+    image_engine: str | None = None
 
 
 class StoryMessageRequest(BaseModel):

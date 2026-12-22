@@ -24,6 +24,9 @@ def story_json(story) -> dict:
     bible = StoryBible.from_json(raw_bible)
     if not bible.is_empty():
         data["story_bible"] = bible.to_dict()
+    image_engine = (data.pop("image_engine", "") or "").strip()
+    if image_engine:
+        data["image_engine"] = image_engine
     return data
 
 
