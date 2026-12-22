@@ -52,6 +52,7 @@ def _player_profile_json(profile) -> dict:
             "role": profile.role or "Player",
             "appearance": profile.appearance,
             "notes": profile.notes,
+            "story_preferences": getattr(profile, "story_preferences", "") or "",
             "reference_image_path": ref,
             "reference_image_url": url,
         },
@@ -198,7 +199,13 @@ def _maybe_delete_unreferenced_portrait(store, images_dir: str | Path, filename:
             pass
 
 
-def _render_portrait_image(app, positive_prompt: str, unload_model: str) -> bytes:
+def _render_portrait_image(
+    app,
+    positive_prompt: str,
+    unload_model: str,
+    *,
+    story_id: int | None = None,
+) -> bytes:
     settings = app.state.settings
     checkpoint = resolve_model(getattr(settings, "comfyui_checkpoint", "")) or None
     width = _setting(settings, "comfyui_width", 768)
@@ -208,7 +215,17 @@ def _render_portrait_image(app, positive_prompt: str, unload_model: str) -> byte
     sampler_name = _setting(settings, "comfyui_sampler", "euler")
     scheduler = _setting(settings, "comfyui_scheduler", "normal")
 
+    progress = getattr(app.state, "image_progress", None)
+    progress_token = progress.begin(story_id, None) if progress is not None else None
+    if progress is not None and progress_token is None:
+        raise HTTPException(
+            status_code=409,
+            detail="Another image generation job is already running",
+        )
+
     def run_comfyui() -> bytes:
+        if progress is not None:
+            progress.set_stage(progress_token, "rendering", total_steps=steps)
         generate_image = app.state.comfyui_client.generate_image
         options = {
             "checkpoint": checkpoint,
@@ -219,6 +236,10 @@ def _render_portrait_image(app, positive_prompt: str, unload_model: str) -> byte
             "sampler_name": sampler_name,
             "scheduler": scheduler,
         }
+        if progress is not None and _supports_keyword(generate_image, "progress_callback"):
+            options["progress_callback"] = (
+                lambda step, total: progress.set_render_step(progress_token, step, total)
+            )
         return generate_image(
             positive_prompt,
             DEFAULT_NEGATIVE_PROMPT,
@@ -230,21 +251,30 @@ def _render_portrait_image(app, positive_prompt: str, unload_model: str) -> byte
         )
 
     try:
-        return app.state.vram_manager.run_image_job(
-            app.state.ollama_client,
-            unload_model,
-            run_comfyui,
-            comfyui_client=app.state.comfyui_client,
-        )
-    except VRAMBusyError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except ComfyUIConnectionError as exc:
-        raise HTTPException(
-            status_code=503,
-            detail=f"ComfyUI is not reachable at {settings.comfyui_url}: {exc}",
-        ) from exc
-    except ComfyUIError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        if progress is not None:
+            progress.set_stage(progress_token, "unloading")
+        try:
+            png_bytes = app.state.vram_manager.run_image_job(
+                app.state.ollama_client,
+                unload_model,
+                run_comfyui,
+                comfyui_client=app.state.comfyui_client,
+            )
+        except VRAMBusyError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ComfyUIConnectionError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=f"ComfyUI is not reachable at {settings.comfyui_url}: {exc}",
+            ) from exc
+        except ComfyUIError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        if progress is not None:
+            progress.set_stage(progress_token, "saving")
+        return png_bytes
+    finally:
+        if progress is not None:
+            progress.finish(progress_token)
 
 
 # ---------------------------------------------------------------------------
@@ -275,7 +305,9 @@ def generate_character_portrait(
         notes=character.notes,
     )
     unload_model = resolve_model(story.model, app.state.settings.ollama_model)
-    png_bytes = _render_portrait_image(app, positive_prompt, unload_model)
+    png_bytes = _render_portrait_image(
+        app, positive_prompt, unload_model, story_id=story_id
+    )
 
     old_path = character.reference_image_path
     filename = f"portrait_s{story_id}_c{character_id}_{uuid.uuid4().hex[:8]}.png"
@@ -340,7 +372,7 @@ def get_player_profile(http_request: Request) -> dict:
 def save_player_profile(http_request: Request, request: PlayerProfileRequest) -> dict:
     store = http_request.app.state.story_store
     kwargs = {}
-    for field_name in ("name", "role", "appearance", "notes"):
+    for field_name in ("name", "role", "appearance", "notes", "story_preferences"):
         if field_name in request.model_fields_set:
             value = getattr(request, field_name)
             if value is not None:

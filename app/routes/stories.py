@@ -148,7 +148,12 @@ def surprise_story(http_request: Request, request: SurpriseStoryRequest | None =
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     options = request.options if request else None
-    prompt = build_surprise_prompt(concept, structure_mode=structure_mode)
+    story_preferences = (store.get_player_profile().story_preferences or "").strip()
+    prompt = build_surprise_prompt(
+        concept,
+        structure_mode=structure_mode,
+        story_preferences=story_preferences,
+    )
     release_comfyui_memory_before_chat(http_request.app.state)
     try:
         reply = http_request.app.state.ollama_client.chat(
@@ -528,8 +533,12 @@ def generate_story_bible_route(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     release_comfyui_memory_before_chat(http_request.app.state)
+    story_preferences = (store.get_player_profile().story_preferences or "").strip()
     prompt_messages = build_story_bible_generation_messages(
-        story, messages, structure_mode
+        story,
+        messages,
+        structure_mode,
+        story_preferences=story_preferences,
     )
     options = dict(STORY_BIBLE_GEN_OPTIONS)
     if request and isinstance(request.options, dict):

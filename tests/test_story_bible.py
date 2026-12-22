@@ -38,6 +38,9 @@ class FakeOllamaClient:
     def list_models(self) -> list[str]:
         return ["test-model"]
 
+    def unload_model(self, model: str) -> None:
+        return None
+
     def chat(self, model: str, messages: list[dict], options=None, format=None) -> str:
         self.chat_calls.append(
             {"model": model, "messages": list(messages), "format": format, "options": options}
@@ -108,6 +111,48 @@ class StoryBibleModelTests(unittest.TestCase):
         # Must stay lean and NOT duplicate Characters or Story memory sections.
         self.assertNotIn("Characters:", rendered)
         self.assertNotIn("Story memories:", rendered)
+
+    def test_parse_generated_story_bible_accepts_flexible_act_shapes_and_prompts_concrete_goals(self) -> None:
+        sb = load_story_bible_module()
+        # Dict-keyed acts should be preserved instead of falling back to generic boilerplate.
+        dict_bible = sb.parse_generated_story_bible(
+            {
+                "premise": "A missing relic in the harbour.",
+                "acts": {
+                    "setup": "Track down Old Bram at the foggy dock before midnight.",
+                    "confrontation": "Steal the brass compass back from Captain Vex's sloop.",
+                    "resolution": "Return the compass to the lighthouse keeper before the storm hits.",
+                },
+            },
+            structure_mode=sb.NarrativeStructure.THREE_ACT,
+        )
+        self.assertIn("Old Bram", dict_bible.acts[0].goal)
+        self.assertIn("Captain Vex", dict_bible.acts[1].goal)
+        self.assertIn("lighthouse keeper", dict_bible.acts[2].goal)
+
+        # List of objects using 'description' or plain strings should also be preserved.
+        alias_bible = sb.parse_generated_story_bible(
+            {
+                "acts": [
+                    {"name": "Ki", "description": "Meet Sora at the paper lantern shop."},
+                    "Walk through the bamboo grove as dusk falls.",
+                    {"objective": "Discover the spirit fox hiding behind the shrine."},
+                    "Share tea with the spirit and light the village lantern.",
+                ]
+            },
+            structure_mode=sb.NarrativeStructure.KISHOTENKETSU,
+        )
+        self.assertIn("Sora", alias_bible.acts[0].goal)
+        self.assertIn("bamboo grove", alias_bible.acts[1].goal)
+        self.assertIn("spirit fox", alias_bible.acts[2].goal)
+        self.assertIn("Share tea", alias_bible.acts[3].goal)
+
+        # Generation prompts must explicitly require concrete story-specific goals.
+        from types import SimpleNamespace
+        story = SimpleNamespace(title="Harbour", setup_prompt="Foggy docks.", story_memory="")
+        msgs = sb.build_story_bible_generation_messages(story, [], sb.NarrativeStructure.THREE_ACT)
+        self.assertIn("concrete", msgs[0]["content"].lower())
+        self.assertIn("generic", msgs[0]["content"].lower())
 
     def test_existing_sqlite_db_migrates_with_blank_story_bible(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -280,6 +325,24 @@ class StoryBibleApiTests(unittest.TestCase):
         self.assertEqual(bible["current_act"], "setup")
         self.assertEqual(bible["acts"][0]["goal"], "Join the caravan before sundown.")
 
+    def test_story_bibles_stay_strictly_isolated_between_stories(self) -> None:
+        s1 = self.client.post("/api/stories", json={"title": "Story One"}).json()["story"]["id"]
+        s2 = self.client.post("/api/stories", json={"title": "Story Two"}).json()["story"]["id"]
+        self.client.put(
+            f"/api/stories/{s1}/story-bible",
+            json={
+                "premise": "Only in Story One.",
+                "structure_mode": "three_act",
+                "world_rules": [{"text": "Rule One", "hard_constraint": True}],
+            },
+        )
+        s2_story = self.client.get(f"/api/stories/{s2}").json()["story"]
+        self.assertNotIn("story_bible", s2_story)
+        s2_bible = self.client.get(f"/api/stories/{s2}/story-bible").json()["story_bible"]
+        self.assertEqual(s2_bible["premise"], "")
+        self.assertEqual(s2_bible["structure_mode"], "freeform")
+        self.assertEqual(s2_bible["world_rules"], [])
+
     def test_seamless_act_advancement_on_every_third_assistant_turn(self) -> None:
         story_id = self.client.post(
             "/api/stories",
@@ -373,7 +436,23 @@ class StoryBibleApiTests(unittest.TestCase):
             f"/api/stories/{story_id}/messages",
             json={"content": "Describe the kitchen.", "reply_length": "detailed"},
         )
-        self.assertGreaterEqual(self.ollama.chat_calls[-1]["options"]["num_predict"], 700)
+        self.assertGreaterEqual(self.ollama.chat_calls[-1]["options"]["num_predict"], 900)
+        detailed_system = self.ollama.chat_calls[-1]["messages"][0]["content"].lower()
+        self.assertIn("fourth wall", detailed_system)
+        self.assertIn("4 to 6", detailed_system)
+
+        # Short is sharply shorter than Detailed and names the player character in agency rule.
+        player_story_id = self.client.post("/api/stories", json={"title": "Fae Book"}).json()["story"]["id"]
+        self.store.add_character(player_story_id, "Orsimer", appearance="tall", role="Player")
+        self.client.post(
+            f"/api/stories/{player_story_id}/messages",
+            json={"content": '"And?"', "reply_length": "short"},
+        )
+        short_call = self.ollama.chat_calls[-1]
+        self.assertLessEqual(short_call["options"]["num_predict"], 180)
+        short_system = short_call["messages"][0]["content"]
+        self.assertIn("Orsimer is controlled exclusively by the player", short_system)
+        self.assertIn("2 to 4 sentences", short_system)
 
         # Omitting reply_length leaves chat options None (third turn also runs act check).
         freeform_id = self.client.post("/api/stories", json={"title": "Free"}).json()["story"]["id"]
@@ -432,6 +511,75 @@ class StoryBibleApiTests(unittest.TestCase):
         self.assertIn("interaction", system)
         self.assertIn("reference portrait", user)
 
+    def test_global_story_preferences_saved_and_applied_to_generation_and_chat(self) -> None:
+        put_resp = self.client.put(
+            "/api/player-profile",
+            json={
+                "name": "Orsimer",
+                "story_preferences": "Focus on mystery and adventure; no horror gore.",
+            },
+        )
+        self.assertEqual(put_resp.status_code, 200, put_resp.text)
+        profile = self.client.get("/api/player-profile").json()["player_profile"]
+        self.assertEqual(
+            profile["story_preferences"],
+            "Focus on mystery and adventure; no horror gore.",
+        )
+
+        # Injected into Generate from concept (/api/stories/surprise).
+        self.ollama.replies = [
+            json.dumps(
+                {
+                    "title": "Sunlit Docks",
+                    "setup_prompt": "A bright mystery.",
+                    "story_memory": "",
+                    "visual_style": "photorealistic",
+                    "characters": [],
+                    "opening_message": "Morning bells ring over the harbour.",
+                }
+            )
+        ]
+        surprise_resp = self.client.post("/api/stories/surprise", json={})
+        self.assertEqual(surprise_resp.status_code, 201, surprise_resp.text)
+        surprise_prompt = self.ollama.chat_calls[-1]["messages"][0]["content"]
+        self.assertIn("Focus on mystery and adventure; no horror gore.", surprise_prompt)
+
+        # Injected into story chat system prompt.
+        story_id = surprise_resp.json()["story"]["id"]
+        self.ollama.replies = ["The bells fade as footsteps approach."]
+        self.client.post(
+            f"/api/stories/{story_id}/messages",
+            json={"content": "I listen closely.", "reply_length": "short"},
+        )
+        chat_system = self.ollama.chat_calls[-1]["messages"][0]["content"]
+        self.assertIn("Focus on mystery and adventure; no horror gore.", chat_system)
+
+    def test_portrait_generation_reports_live_image_progress(self) -> None:
+        story_id = self.client.post("/api/stories", json={"title": "Portraits"}).json()["story"]["id"]
+        char = self.store.add_character(story_id, "Elara", appearance="silver hair")
+        seen_snapshots: list[dict] = []
+
+        class ProgressComfy:
+            def generate_image(self, positive_prompt, negative_prompt, progress_callback=None, **kwargs):
+                seen_snapshots.append(self.app_progress.snapshot())
+                if progress_callback:
+                    progress_callback(12, 24)
+                    seen_snapshots.append(self.app_progress.snapshot())
+                return b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+
+            def free_memory(self):
+                return True
+
+        comfy = ProgressComfy()
+        comfy.app_progress = self.app.state.image_progress
+        self.app.state.comfyui_client = comfy
+
+        resp = self.client.post(f"/api/stories/{story_id}/characters/{char.id}/portrait")
+        self.assertEqual(resp.status_code, 200, resp.text)
+        self.assertTrue(any(s["active"] and s["stage"] == "rendering" for s in seen_snapshots), seen_snapshots)
+        self.assertTrue(any(s["step"] == 12 and s["total_steps"] == 24 for s in seen_snapshots), seen_snapshots)
+        self.assertFalse(self.app.state.image_progress.snapshot()["active"])
+
 
 # ---------------------------------------------------------------------------
 # Part E: Mobile-first Story Bible UI & removed Surprise me button
@@ -486,6 +634,32 @@ class StoryBibleUiTests(unittest.TestCase):
         js = self.js()
         self.assertIn('id="reply-length-select"', html)
         self.assertIn("reply_length", js)
+
+    def test_open_story_resets_story_bible_and_guards_stale_responses(self) -> None:
+        js = self.js()
+        open_start = js.index("async function openStory(")
+        open_body = js[open_start : js.index("async function loadModels(", open_start)]
+        self.assertIn("renderStoryBible()", open_body)
+        self.assertIn("targetStoryId", js)
+
+    def test_player_profile_has_story_preferences_input(self) -> None:
+        html = self.html()
+        js = self.js()
+        self.assertIn('id="player-preferences-input"', html)
+        self.assertIn("story_preferences", js)
+
+    def test_portrait_generation_polls_progress_in_frontend(self) -> None:
+        js = self.js()
+        self.assertIn("startPortraitProgressPolling", js)
+
+    def test_editing_post_and_story_bible_hide_composer_and_headers_for_mobile_space(self) -> None:
+        js = self.js()
+        css = self.css()
+        self.assertIn("story-bible-open", js)
+        self.assertIn("editing-message", js)
+        self.assertIn(".app-shell.story-bible-open .composer", css)
+        self.assertIn(".app-shell.editing-message .composer", css)
+        self.assertIn(".app-shell.story-bible-open .story-details-panel", css)
 
 
 if __name__ == "__main__":

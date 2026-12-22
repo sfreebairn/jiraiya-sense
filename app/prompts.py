@@ -18,33 +18,38 @@ NARRATOR_RULE = (
     "then stop to let the user decide their own character's thoughts, words, and actions."
 )
 PACING_RULE = (
-    "Stay in the immediate moment: narrate only the next immediate reaction, "
-    "dialogue exchange, or beat. Never time-skip ahead through a whole evening, "
-    "night, day, or multiple scenes in a single reply, then stop and wait for "
-    "the user."
+    "Stay strictly in-character as the narrator—NEVER break the fourth wall, "
+    "speak to the user out of character, or say you are awaiting input. Even "
+    "if the player sends a single word or short dialogue (such as '\"And?\"'), "
+    "treat it as spoken or acted inside the scene and have the NPCs react "
+    "immediately. Stay in the immediate moment: narrate only the next "
+    "immediate reaction, dialogue exchange, or beat; never time-skip ahead "
+    "through a whole evening, night, day, or multiple scenes."
 )
 REPLY_LENGTH_SETTINGS: dict[str, dict[str, object]] = {
     "short": {
         "instruction": (
-            "Reply length: Short (1-2 concise paragraphs, roughly 50-110 words, "
-            "focused on quick back-and-forth dialogue and immediate reactions)."
+            "STRICT LENGTH (Short): Write ONLY 1 brief paragraph of 2 to 4 "
+            "sentences (~40-75 words). Keep dialogue and NPC reactions crisp, "
+            "and end on a complete sentence."
         ),
-        "num_predict": 220,
+        "num_predict": 160,
     },
     "normal": {
         "instruction": (
-            "Reply length: Normal (2-3 focused paragraphs, roughly 120-240 words, "
-            "staying inside the current beat)."
+            "STRICT LENGTH (Normal): Write 2 focused paragraphs (~120-220 words), "
+            "staying in the current beat and ending on a complete sentence."
         ),
         "num_predict": 420,
     },
     "detailed": {
         "instruction": (
-            "Reply length: Detailed (3-5 rich paragraphs, roughly 260-480 words "
-            "of sensory detail while still staying in the current beat without "
-            "time-skipping)."
+            "STRICT LENGTH (Detailed): Write 4 to 6 rich, immersive paragraphs "
+            "(~350-550 words) with vivid sensory detail, atmosphere, body "
+            "language, and dialogue while staying in the current scene without "
+            "time-skipping, ending on a complete sentence."
         ),
-        "num_predict": 800,
+        "num_predict": 1000,
     },
 }
 
@@ -278,6 +283,13 @@ def build_story_messages(
     bible_block = render_story_bible_prompt(getattr(story, "story_bible", ""))
     if bible_block:
         sections.append(bible_block)
+    if getattr(store, "get_player_profile", None):
+        profile = store.get_player_profile()
+        prefs = (getattr(profile, "story_preferences", "") or "").strip()
+        if prefs:
+            sections.append(
+                "Story preferences & boundaries (follow strictly):\n" + prefs
+            )
 
     characters = store.list_characters(story.id)
     if characters:
@@ -297,8 +309,35 @@ def build_story_messages(
         length_preset = REPLY_LENGTH_SETTINGS.get(
             length_key, REPLY_LENGTH_SETTINGS["normal"]
         )
-        sections.append(PACING_RULE + " " + str(length_preset["instruction"]))
-    sections.append(NARRATOR_RULE)
+        player_names = [
+            character.name.strip()
+            for character in characters
+            if character.name.strip()
+            and getattr(store, "get_character_role", None)
+            and store.get_character_role(character.id).strip()
+        ]
+        if player_names:
+            who = ", ".join(player_names)
+            agency_rule = (
+                f"CRITICAL PLAYER AGENCY RULE: {who} is controlled exclusively "
+                f"by the player. NEVER write dialogue, actions, movements, "
+                f"thoughts, feelings, or reactions for {who} or 'you'. Only "
+                "narrate NPCs and the environment, and end your reply right "
+                "after an NPC finishes speaking or acting."
+            )
+        else:
+            agency_rule = (
+                "CRITICAL PLAYER AGENCY RULE: NEVER write dialogue, actions, "
+                "movements, thoughts, feelings, or reactions for 'you'. Only "
+                "narrate NPCs and the environment, and end your reply right "
+                "after an NPC finishes speaking or acting."
+            )
+        sections.append(NARRATOR_RULE)
+        sections.append(PACING_RULE)
+        sections.append(str(length_preset["instruction"]))
+        sections.append(agency_rule)
+    else:
+        sections.append(NARRATOR_RULE)
 
     ollama_messages: list[dict[str, str]] = [
         {"role": "system", "content": "\n\n".join(sections)}
@@ -413,6 +452,7 @@ def build_surprise_prompt(
     concept: str,
     *,
     structure_mode: NarrativeStructure | None = None,
+    story_preferences: str = "",
 ) -> str:
     if concept:
         premise_instruction = (
@@ -432,34 +472,43 @@ def build_surprise_prompt(
                 f'{act.key} ("{act.name}")' for act in default_acts(structure_mode)
             )
             act_clause = (
-                f'"acts" (array of objects with string keys "key", "name", and concise "goal" '
-                f"in this exact order: {outline})"
+                f'"acts" (array of objects with string keys "key", "name", and a concrete, '
+                f"story-specific \"goal\" naming real characters, locations, or plot events "
+                f"from this story—never generic template filler like 'establish the "
+                f"protagonist', 'escalate the conflict', or 'face moral dilemmas'—in this "
+                f"exact order: {outline})"
             )
         bible_instruction = (
             ' Also include "story_bible": an object with "premise" (1 concise sentence), '
             + act_clause
             + ', and "world_rules" (2-3 concise objects with "text" and boolean "hard_constraint").'
         )
-    prompt = "\n\n".join(
-        (
-            "Create a complete, playable story. Reply with ONLY a single JSON object "
-            "and nothing else, with these keys: \"title\" (a short, non-empty string), "
-            "\"setup_prompt\" (story setup and narrator instructions as a string), "
-            "\"story_memory\" (concise starting Story Memory as a string), "
-            "\"visual_style\" (one of photorealistic, anime, digital-art, oil-painting, "
-            "watercolor), \"characters\" (an array of objects with string fields "
-            "\"name\", \"notes\", and \"appearance\"; it may be empty), and "
-            "\"opening_message\" (a non-empty narrator opening scene as a string)."
-            + bible_instruction
-            + " Use valid JSON with double-quoted strings.",
-            premise_instruction,
-            "The story has a player insert character who represents the user. "
-            "The opening_message must set the scene, introduce other characters and "
-            "story hooks without thinking, speaking, feeling, deciding, or acting for "
-            "the user's character. Leave room for the user's first move.\n\n"
-            + NARRATOR_RULE,
+    prompt_parts = [
+        "Create a complete, playable story. Reply with ONLY a single JSON object "
+        "and nothing else, with these keys: \"title\" (a short, non-empty string), "
+        "\"setup_prompt\" (story setup and narrator instructions as a string), "
+        "\"story_memory\" (concise starting Story Memory as a string), "
+        "\"visual_style\" (one of photorealistic, anime, digital-art, oil-painting, "
+        "watercolor), \"characters\" (an array of objects with string fields "
+        "\"name\", \"notes\", and \"appearance\"; it may be empty), and "
+        "\"opening_message\" (a non-empty narrator opening scene as a string)."
+        + bible_instruction
+        + " Use valid JSON with double-quoted strings.",
+        premise_instruction,
+    ]
+    if story_preferences and story_preferences.strip():
+        prompt_parts.append(
+            "Story preferences & boundaries (must follow strictly): "
+            + story_preferences.strip()
         )
+    prompt_parts.append(
+        "The story has a player insert character who represents the user. "
+        "The opening_message must set the scene, introduce other characters and "
+        "story hooks without thinking, speaking, feeling, deciding, or acting for "
+        "the user's character. Leave room for the user's first move.\n\n"
+        + NARRATOR_RULE
     )
+    prompt = "\n\n".join(prompt_parts)
     return prompt
 
 

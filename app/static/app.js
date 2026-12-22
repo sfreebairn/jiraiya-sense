@@ -15,6 +15,7 @@
     playerRoleInput: document.getElementById("player-role-input"),
     playerAppearanceInput: document.getElementById("player-appearance-input"),
     playerNotesInput: document.getElementById("player-notes-input"),
+    playerPreferencesInput: document.getElementById("player-preferences-input"),
     playerProfileStatus: document.getElementById("player-profile-status"),
     closePlayerProfileButton: document.getElementById("close-player-profile-button"),
     newStoryButton: document.getElementById("new-story-button"),
@@ -349,6 +350,7 @@
       );
     }
     syncMessageEditButtons();
+    syncSidebarFormLayout();
   }
 
   function startEditMessage(messageId) {
@@ -841,9 +843,15 @@
     showLightboxCaption("");
   }
 
+  let openStoryRequestSeq = 0;
+
   async function openStory(storyId) {
+    const requestSeq = ++openStoryRequestSeq;
     try {
       const data = await request(`/api/stories/${storyId}`);
+      if (requestSeq !== openStoryRequestSeq) {
+        return;
+      }
       state.story = data.story;
       state.messages = data.messages;
       state.characters = data.characters || [];
@@ -852,6 +860,12 @@
       elements.storyDetailsPanel.hidden = true;
       elements.storyDetailsButton.setAttribute("aria-expanded", "false");
       elements.storyMemoryStatus.textContent = "";
+      if (elements.storyBibleStatus) {
+        elements.storyBibleStatus.textContent = "";
+      }
+      elements.editSetupPrompt.value = data.story.setup_prompt || "";
+      elements.editStoryMemory.value = data.story.story_memory || "";
+      elements.editVisualStyle.value = data.story.visual_style || "photorealistic";
       resetCharacterForm();
       elements.emptyState.hidden = true;
       elements.chatView.hidden = false;
@@ -863,6 +877,8 @@
         }
       }
       syncSidebarFormLayout();
+      renderStoryBible();
+      renderCharacters();
       renderMessages();
       setComposerEnabled(true);
       renderStoryList();
@@ -1081,6 +1097,7 @@
       resetCharacterForm();
       elements.chatView.hidden = true;
       elements.emptyState.hidden = false;
+      syncSidebarFormLayout();
       setComposerEnabled(false);
       renderMessages();
       await refreshStories();
@@ -1132,13 +1149,49 @@
     elements.imageLightbox.hidden = false;
   }
 
+  function startPortraitProgressPolling(button) {
+    let stopped = false;
+    const poll = async () => {
+      try {
+        const response = await fetch("/api/images/progress", { cache: "no-store" });
+        if (!response.ok) {
+          return;
+        }
+        const progress = await response.json();
+        if (stopped || !progress.active || progress.message_id !== null) {
+          return;
+        }
+        const percent = progress.percent;
+        if (progress.stage === "unloading") {
+          button.textContent = `Freeing VRAM… ${percent}%`;
+        } else if (progress.stage === "rendering") {
+          const steps = progress.total_steps
+            ? ` (${progress.step}/${progress.total_steps})`
+            : "";
+          button.textContent = `Rendering… ${percent}%${steps}`;
+        } else if (progress.stage === "saving") {
+          button.textContent = `Saving… ${percent}%`;
+        }
+      } catch (error) {
+        return;
+      }
+    };
+    const timer = window.setInterval(poll, 600);
+    poll();
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+  }
+
   async function generateCharacterPortrait(character, button) {
     if (!state.story) {
       return;
     }
     button.disabled = true;
     const originalLabel = button.textContent;
-    button.textContent = "Generating...";
+    button.textContent = "Freeing VRAM & generating...";
+    const stopProgress = startPortraitProgressPolling(button);
     try {
       await request(
         `/api/stories/${state.story.id}/characters/${character.id}/portrait`,
@@ -1148,6 +1201,7 @@
     } catch (error) {
       return;
     } finally {
+      stopProgress();
       button.disabled = false;
       button.textContent = originalLabel;
     }
@@ -1202,6 +1256,9 @@
     elements.playerRoleInput.value = profile.role || "Player";
     elements.playerAppearanceInput.value = profile.appearance || "";
     elements.playerNotesInput.value = profile.notes || "";
+    if (elements.playerPreferencesInput) {
+      elements.playerPreferencesInput.value = profile.story_preferences || "";
+    }
     const url = portraitUrl(profile.reference_image_path);
     if (url) {
       elements.playerProfilePortrait.src = url;
@@ -1234,6 +1291,9 @@
           role: elements.playerRoleInput.value,
           appearance: elements.playerAppearanceInput.value,
           notes: elements.playerNotesInput.value,
+          story_preferences: elements.playerPreferencesInput
+            ? elements.playerPreferencesInput.value
+            : "",
         }),
       });
       renderPlayerProfile(data.player_profile);
@@ -1250,7 +1310,8 @@
     const button = elements.playerGeneratePortraitButton;
     button.disabled = true;
     const originalLabel = button.textContent;
-    button.textContent = "Generating...";
+    button.textContent = "Freeing VRAM & generating...";
+    const stopProgress = startPortraitProgressPolling(button);
     try {
       const data = await request("/api/player-profile/portrait", {
         method: "POST",
@@ -1259,6 +1320,7 @@
     } catch (error) {
       return;
     } finally {
+      stopProgress();
       button.disabled = false;
       button.textContent = originalLabel;
     }
@@ -1698,12 +1760,17 @@
     if (mode !== "freeform" && acts.length > 0) {
       payload.acts = acts;
     }
+    const targetStoryId = state.story.id;
     try {
-      const data = await request(`/api/stories/${state.story.id}/story-bible`, {
+      const data = await request(`/api/stories/${targetStoryId}/story-bible`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
+      if (!state.story || state.story.id !== targetStoryId) {
+        await refreshStories();
+        return;
+      }
       state.story = data.story;
       renderStoryBible();
       await refreshStories();
@@ -1722,6 +1789,7 @@
     if (!state.story || !elements.generateStoryBibleButton) {
       return;
     }
+    const targetStoryId = state.story.id;
     const button = elements.generateStoryBibleButton;
     button.disabled = true;
     button.textContent = "Generating...";
@@ -1734,13 +1802,17 @@
     }
     try {
       const data = await request(
-        `/api/stories/${state.story.id}/story-bible/generate`,
+        `/api/stories/${targetStoryId}/story-bible/generate`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body),
         },
       );
+      if (!state.story || state.story.id !== targetStoryId) {
+        await refreshStories();
+        return;
+      }
       state.story = data.story;
       renderStoryBible();
       await refreshStories();
@@ -1763,8 +1835,9 @@
     if (!state.story) {
       return;
     }
+    const targetStoryId = state.story.id;
     try {
-      const data = await request(`/api/stories/${state.story.id}`, {
+      const data = await request(`/api/stories/${targetStoryId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1773,6 +1846,10 @@
           visual_style: elements.editVisualStyle.value,
         }),
       });
+      if (!state.story || state.story.id !== targetStoryId) {
+        await refreshStories();
+        return;
+      }
       state.story = data.story;
       elements.storyMemoryStatus.textContent = "Saved";
       await refreshStories();
@@ -2031,8 +2108,14 @@
       (elements.newStoryForm && !elements.newStoryForm.hidden) ||
       (elements.playerProfilePanel && !elements.playerProfilePanel.hidden),
     );
+    const bibleOpen = Boolean(
+      elements.storyDetailsPanel && !elements.storyDetailsPanel.hidden,
+    );
+    const editingPost = state.editingMessageId !== null;
     if (elements.appShell) {
       elements.appShell.classList.toggle("sidebar-form-open", formOpen);
+      elements.appShell.classList.toggle("story-bible-open", bibleOpen);
+      elements.appShell.classList.toggle("editing-message", editingPost);
     }
   }
 
@@ -2168,6 +2251,7 @@
       renderStoryBible();
       renderCharacters();
     }
+    syncSidebarFormLayout();
   });
   elements.newStoryForm.addEventListener("submit", createStory);
   elements.addInitialCharacterButton.addEventListener(

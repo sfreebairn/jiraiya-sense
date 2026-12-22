@@ -321,6 +321,17 @@ def render_story_bible_prompt(bible: StoryBible | dict[str, Any] | str | None) -
     return "\n".join(lines)
 
 
+def _extract_act_goal(item: Any) -> str:
+    if isinstance(item, str):
+        return item.strip()
+    if isinstance(item, dict):
+        for key in ("goal", "description", "objective", "summary", "plot", "text"):
+            value = item.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return ""
+
+
 def parse_generated_story_bible(
     raw_bible: Any,
     *,
@@ -338,7 +349,7 @@ def parse_generated_story_bible(
     if isinstance(raw_rules, list):
         for item in raw_rules:
             if isinstance(item, dict):
-                text = item.get("text")
+                text = item.get("text") or item.get("rule")
                 if isinstance(text, str) and text.strip():
                     hard = item.get("hard_constraint", True)
                     rules.append(WorldRule(text=text.strip(), hard_constraint=bool(hard)))
@@ -357,26 +368,51 @@ def parse_generated_story_bible(
     expected = default_acts(structure_mode)
     by_key: dict[str, StoryAct] = {}
     raw_acts = data.get("acts")
-    if isinstance(raw_acts, list):
-        for index, item in enumerate(raw_acts):
-            if not isinstance(item, dict):
+    if isinstance(raw_acts, dict):
+        for index, (k, value) in enumerate(raw_acts.items()):
+            goal = _extract_act_goal(value)
+            if not goal:
                 continue
-            goal = item.get("goal")
-            if not isinstance(goal, str) or not goal.strip():
-                continue
-            raw_key = item.get("key")
-            matched = None
-            if isinstance(raw_key, str) and raw_key.strip():
-                key_lower = raw_key.strip().lower()
-                matched = next((a for a in expected if a.key == key_lower), None)
+            key_lower = str(k).strip().lower()
+            matched = next(
+                (a for a in expected if a.key == key_lower or a.name.lower() == key_lower),
+                None,
+            )
             if matched is None and index < len(expected):
                 matched = expected[index]
             if matched is not None and matched.key not in by_key:
-                name = item.get("name")
-                resolved_name = (
-                    name.strip() if isinstance(name, str) and name.strip() else matched.name
+                name = (
+                    value.get("name").strip()
+                    if isinstance(value, dict) and isinstance(value.get("name"), str) and value.get("name").strip()
+                    else matched.name
                 )
-                by_key[matched.key] = StoryAct(matched.key, resolved_name, goal.strip())
+                by_key[matched.key] = StoryAct(matched.key, name, goal)
+    elif isinstance(raw_acts, list):
+        for index, item in enumerate(raw_acts):
+            goal = _extract_act_goal(item)
+            if not goal:
+                continue
+            matched = None
+            if isinstance(item, dict):
+                for id_field in ("key", "name"):
+                    raw_id = item.get(id_field)
+                    if isinstance(raw_id, str) and raw_id.strip():
+                        id_lower = raw_id.strip().lower()
+                        matched = next(
+                            (a for a in expected if a.key == id_lower or a.name.lower() == id_lower),
+                            None,
+                        )
+                        if matched is not None:
+                            break
+            if matched is None and index < len(expected):
+                matched = expected[index]
+            if matched is not None and matched.key not in by_key:
+                name = (
+                    item.get("name").strip()
+                    if isinstance(item, dict) and isinstance(item.get("name"), str) and item.get("name").strip()
+                    else matched.name
+                )
+                by_key[matched.key] = StoryAct(matched.key, name, goal)
 
     resolved_acts = [by_key.get(act.key, act) for act in expected]
     return StoryBible(
@@ -392,6 +428,8 @@ def build_story_bible_generation_messages(
     story,
     messages,
     structure_mode: NarrativeStructure,
+    *,
+    story_preferences: str = "",
 ) -> list[dict[str, str]]:
     if structure_mode is NarrativeStructure.FREEFORM:
         act_instruction = 'Use an empty array [] for "acts".'
@@ -401,16 +439,25 @@ def build_story_bible_generation_messages(
         )
         act_instruction = (
             f'Include "acts" as an array of objects with string keys "key", "name", and '
-            f'"goal" (1 concise sentence each) in this exact order: {outline}.'
+            f'"goal" (1 concrete, story-specific sentence naming real people, places, or '
+            f"mysteries from THIS story—NEVER write generic template filler like "
+            f"'establish the protagonist', 'escalate the conflict', 'face moral dilemmas', "
+            f"or 'delve deeper') in this exact order: {outline}."
         )
     system = (
-        "You create a compact, playable Story Bible for an interactive roleplay story. "
+        "You create a compact, concrete Story Bible for an interactive roleplay story. "
         "Reply with ONLY a single JSON object and nothing else. "
-        'Keys: "premise" (1-2 concise sentences), "acts" (array), and "world_rules" '
-        '(2-4 concise objects with string "text" and boolean "hard_constraint"). '
+        'Keys: "premise" (1-2 concrete sentences about this specific story), "acts" '
+        '(array), and "world_rules" (2-4 concrete objects with string "text" and '
+        'boolean "hard_constraint"). '
         + act_instruction
-        + " Keep every entry short and concrete so it does not bloat context."
+        + " Keep every entry specific, grounded, and short."
     )
+    if story_preferences and story_preferences.strip():
+        system += (
+            " Story preferences & boundaries (must follow strictly): "
+            + story_preferences.strip()
+        )
     parts = [f"Title: {story.title}"]
     if story.setup_prompt.strip():
         parts.append("Story setup:\n" + story.setup_prompt.strip())

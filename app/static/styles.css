@@ -1065,6 +1065,36 @@ select:focus-visible {
   .app-shell.sidebar-form-open .chat-panel {
     display: none;
   }
+
+  .app-shell.story-bible-open .topbar,
+  .app-shell.story-bible-open .story-sidebar,
+  .app-shell.editing-message .topbar,
+  .app-shell.editing-message .story-sidebar,
+  .app-shell.editing-message .chat-heading {
+    max-height: 0;
+    min-height: 0;
+    padding-top: 0;
+    padding-bottom: 0;
+    border-bottom-width: 0;
+    opacity: 0;
+    overflow: hidden;
+    pointer-events: none;
+  }
+
+  .app-shell.story-bible-open .chat-transcript {
+    display: none;
+  }
+
+  .app-shell.story-bible-open .story-details-panel {
+    flex: 1;
+    max-height: none;
+    border-bottom: 0;
+  }
+}
+
+.app-shell.story-bible-open .composer,
+.app-shell.editing-message .composer {
+  display: none;
 }
 
 @media (min-width: 800px) {

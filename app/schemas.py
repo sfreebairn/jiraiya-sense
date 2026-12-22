@@ -98,6 +98,7 @@ class PlayerProfileRequest(BaseModel):
     role: str | None = None
     appearance: str | None = None
     notes: str | None = None
+    story_preferences: str | None = None
 
 
 class StoryActInput(BaseModel):

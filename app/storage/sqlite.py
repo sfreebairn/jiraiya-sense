@@ -54,6 +54,7 @@ class PlayerProfile:
     notes: str
     reference_image_path: str | None
     updated_at: str
+    story_preferences: str = ""
 
 
 @dataclass(frozen=True)
@@ -125,6 +126,7 @@ class StoryStore:
                     role TEXT NOT NULL DEFAULT 'Player',
                     appearance TEXT NOT NULL DEFAULT '',
                     notes TEXT NOT NULL DEFAULT '',
+                    story_preferences TEXT NOT NULL DEFAULT '',
                     reference_image_path TEXT,
                     updated_at TEXT NOT NULL
                 );
@@ -133,6 +135,7 @@ class StoryStore:
             self._migrate_stories(connection)
             self._migrate_messages(connection)
             self._migrate_characters(connection)
+            self._migrate_player_profile(connection)
 
     @staticmethod
     def _migrate_stories(connection: sqlite3.Connection) -> None:
@@ -165,6 +168,18 @@ class StoryStore:
         if "role" not in columns:
             connection.execute(
                 "ALTER TABLE characters ADD COLUMN role TEXT NOT NULL DEFAULT ''"
+            )
+
+    @staticmethod
+    def _migrate_player_profile(connection: sqlite3.Connection) -> None:
+        """Add global story_preferences column to player_profile."""
+        columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(player_profile)")
+        }
+        if "story_preferences" not in columns:
+            connection.execute(
+                "ALTER TABLE player_profile ADD COLUMN story_preferences TEXT NOT NULL DEFAULT ''"
             )
 
     @contextmanager
@@ -376,6 +391,7 @@ class StoryStore:
                 notes="",
                 reference_image_path=None,
                 updated_at="",
+                story_preferences="",
             )
         return PlayerProfile(
             name=row["name"],
@@ -384,6 +400,11 @@ class StoryStore:
             notes=row["notes"],
             reference_image_path=row["reference_image_path"],
             updated_at=row["updated_at"],
+            story_preferences=(
+                row["story_preferences"]
+                if "story_preferences" in row.keys()
+                else ""
+            ),
         )
 
     def get_player_profile(self) -> PlayerProfile:
@@ -400,6 +421,7 @@ class StoryStore:
         role: str | Any = _UNSET,
         appearance: str | Any = _UNSET,
         notes: str | Any = _UNSET,
+        story_preferences: str | Any = _UNSET,
         reference_image_path: str | None | Any = _UNSET,
     ) -> PlayerProfile:
         with self._connection() as connection:
@@ -415,6 +437,11 @@ class StoryStore:
                 current.appearance if appearance is _UNSET else appearance.strip()
             )
             new_notes = current.notes if notes is _UNSET else notes.strip()
+            new_prefs = (
+                current.story_preferences
+                if story_preferences is _UNSET
+                else story_preferences.strip()
+            )
             new_ref = (
                 current.reference_image_path
                 if reference_image_path is _UNSET
@@ -424,17 +451,18 @@ class StoryStore:
             connection.execute(
                 """
                 INSERT INTO player_profile (
-                    id, name, role, appearance, notes, reference_image_path, updated_at
-                ) VALUES (1, ?, ?, ?, ?, ?, ?)
+                    id, name, role, appearance, notes, story_preferences, reference_image_path, updated_at
+                ) VALUES (1, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     name = excluded.name,
                     role = excluded.role,
                     appearance = excluded.appearance,
                     notes = excluded.notes,
+                    story_preferences = excluded.story_preferences,
                     reference_image_path = excluded.reference_image_path,
                     updated_at = excluded.updated_at
                 """,
-                (new_name, new_role, new_appearance, new_notes, new_ref, now),
+                (new_name, new_role, new_appearance, new_notes, new_prefs, new_ref, now),
             )
             row = connection.execute(
                 "SELECT * FROM player_profile WHERE id = 1"
