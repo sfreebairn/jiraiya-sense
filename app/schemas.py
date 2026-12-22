@@ -29,12 +29,14 @@ class CreateStoryRequest(BaseModel):
     visual_style: str | None = None
     model: str | None = None
     characters: list[InitialCharacter] | None = None
+    structure_mode: str | None = None
 
 
 class SurpriseStoryRequest(BaseModel):
     concept: str | None = None
     model: str | None = None
     visual_style: str | None = None
+    structure_mode: str | None = None
     options: dict | None = None
 
 
@@ -50,6 +52,7 @@ class StoryMessageRequest(BaseModel):
     content: str
     model: str | None = None
     options: dict | None = None
+    reply_length: str | None = None
 
 
 class UpdateMessageRequest(BaseModel):
@@ -95,3 +98,28 @@ class PlayerProfileRequest(BaseModel):
     role: str | None = None
     appearance: str | None = None
     notes: str | None = None
+    story_preferences: str | None = None
+
+
+class StoryActInput(BaseModel):
+    key: str
+    name: str
+    goal: str
+
+
+class WorldRuleInput(BaseModel):
+    text: str
+    hard_constraint: bool = True
+
+
+class StoryBibleUpdateRequest(BaseModel):
+    premise: str | None = None
+    structure_mode: str | None = None
+    acts: list[StoryActInput] | None = None
+    world_rules: list[WorldRuleInput] | None = None
+
+
+class GenerateStoryBibleRequest(BaseModel):
+    structure_mode: str | None = None
+    model: str | None = None
+    options: dict | None = None

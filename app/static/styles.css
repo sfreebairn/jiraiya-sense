@@ -79,11 +79,11 @@ select:focus-visible {
 
 .topbar {
   display: flex;
-  min-height: 72px;
+  min-height: 40px;
   align-items: center;
   justify-content: space-between;
-  gap: 1rem;
-  padding: max(0.75rem, env(safe-area-inset-top)) 1rem 0.75rem;
+  gap: 0.75rem;
+  padding: max(0.35rem, env(safe-area-inset-top)) 0.85rem 0.35rem;
   border-bottom: 1px solid var(--border);
   background: var(--panel);
 }
@@ -91,14 +91,15 @@ select:focus-visible {
 .topbar h1 {
   margin: 0;
   color: var(--accent);
-  font-size: 1.2rem;
-  line-height: 1.25;
+  font-size: 0.98rem;
+  line-height: 1.2;
 }
 
 .topbar p {
-  margin: 0.2rem 0 0;
+  display: none;
+  margin: 0.15rem 0 0;
   color: var(--muted);
-  font-size: 0.82rem;
+  font-size: 0.78rem;
 }
 
 .server-status {
@@ -454,11 +455,181 @@ select:focus-visible {
 
 .story-details-panel {
   flex: 0 0 auto;
-  max-height: min(52vh, 32rem);
+  max-height: min(62vh, 36rem);
   overflow-y: auto;
-  padding: 0.9rem 1rem;
+  padding: 0.85rem 1rem 1rem;
   border-bottom: 1px solid var(--border);
   background: #191722;
+}
+
+.story-bible-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.45rem;
+  margin-bottom: 0.85rem;
+}
+
+.story-bible-tab {
+  min-height: 44px;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.65rem;
+  background: var(--panel);
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.story-bible-tab.is-active {
+  border-color: var(--accent);
+  background: var(--panel-raised);
+  color: var(--text);
+}
+
+.story-bible-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.55rem;
+}
+
+.story-bible-header h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.story-bible-mode-badge {
+  padding: 0.2rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel-raised);
+  color: var(--accent);
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+
+.story-bible-act-list {
+  display: grid;
+  gap: 0.45rem;
+  margin: 0 0 0.85rem;
+  padding: 0;
+  list-style: none;
+}
+
+.story-act-empty {
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+
+.story-act-item {
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.65rem;
+  background: var(--panel);
+}
+
+.story-act-item.is-current {
+  border-color: var(--accent);
+  background: #271f36;
+}
+
+.story-act-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.story-act-current-badge {
+  padding: 0.12rem 0.45rem;
+  border-radius: 999px;
+  background: var(--accent-strong);
+  color: #170f20;
+  font-size: 0.7rem;
+  font-weight: 700;
+}
+
+.story-act-goal {
+  margin: 0.25rem 0 0;
+  color: var(--muted);
+  font-size: 0.84rem;
+  line-height: 1.4;
+}
+
+.story-bible-form {
+  display: grid;
+  gap: 0.55rem;
+}
+
+.story-bible-form label {
+  color: var(--muted);
+  font-size: 0.84rem;
+}
+
+.story-bible-form input[type="text"],
+.story-bible-form textarea,
+.story-bible-form select {
+  width: 100%;
+  min-height: 44px;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.65rem;
+  background: #17151f;
+}
+
+.story-bible-form textarea {
+  resize: vertical;
+}
+
+.story-bible-act-inputs {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.story-bible-rules-block {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.story-bible-rules-block h4 {
+  margin: 0.2rem 0 0;
+  font-size: 0.9rem;
+}
+
+.story-bible-rules-list {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.world-rule-row {
+  display: grid;
+  gap: 0.4rem;
+  padding: 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 0.65rem;
+  background: var(--panel);
+}
+
+.world-rule-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.world-rule-hard-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 44px;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.world-rule-hard-label input[type="checkbox"] {
+  width: 1.1rem;
+  height: 1.1rem;
+  min-height: auto;
 }
 
 .story-memory-form,
@@ -815,6 +986,22 @@ select:focus-visible {
   resize: vertical;
 }
 
+.composer-controls {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.reply-length-select {
+  min-height: 44px;
+  padding: 0.45rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.65rem;
+  background: var(--panel-raised);
+  font-size: 0.82rem;
+}
+
 .send-button {
   min-width: 4.5rem;
 }
@@ -857,6 +1044,57 @@ select:focus-visible {
     overflow: hidden;
     pointer-events: none;
   }
+
+  .app-shell.sidebar-form-open .topbar {
+    max-height: 0;
+    min-height: 0;
+    padding-top: 0;
+    padding-bottom: 0;
+    border-bottom-width: 0;
+    opacity: 0;
+    overflow: hidden;
+    pointer-events: none;
+  }
+
+  .app-shell.sidebar-form-open .story-sidebar {
+    max-height: none;
+    flex: 1;
+    border-bottom: 0;
+  }
+
+  .app-shell.sidebar-form-open .chat-panel {
+    display: none;
+  }
+
+  .app-shell.story-bible-open .topbar,
+  .app-shell.story-bible-open .story-sidebar,
+  .app-shell.editing-message .topbar,
+  .app-shell.editing-message .story-sidebar,
+  .app-shell.editing-message .chat-heading {
+    max-height: 0;
+    min-height: 0;
+    padding-top: 0;
+    padding-bottom: 0;
+    border-bottom-width: 0;
+    opacity: 0;
+    overflow: hidden;
+    pointer-events: none;
+  }
+
+  .app-shell.story-bible-open .chat-transcript {
+    display: none;
+  }
+
+  .app-shell.story-bible-open .story-details-panel {
+    flex: 1;
+    max-height: none;
+    border-bottom: 0;
+  }
+}
+
+.app-shell.story-bible-open .composer,
+.app-shell.editing-message .composer {
+  display: none;
 }
 
 @media (min-width: 800px) {

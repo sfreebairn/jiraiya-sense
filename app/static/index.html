@@ -31,7 +31,6 @@
           <div class="sidebar-actions">
             <button class="button button-secondary" id="player-profile-button" type="button"
                     aria-controls="player-profile-panel" aria-expanded="false">Player Profile</button>
-            <button class="button button-secondary surprise-button" id="surprise-story-button" type="button">Surprise me</button>
             <button class="button button-primary" id="new-story-button" type="button">New story</button>
           </div>
         </div>
@@ -55,6 +54,8 @@
             <textarea id="player-appearance-input" name="appearance" rows="2" placeholder="Physical traits: hair, eyes, build, outfit"></textarea>
             <label for="player-notes-input">Notes</label>
             <textarea id="player-notes-input" name="notes" rows="2" placeholder="Personality, background, preferences"></textarea>
+            <label for="player-preferences-input">Global story preferences &amp; boundaries</label>
+            <textarea id="player-preferences-input" name="story_preferences" rows="2" placeholder="Themes, tone, romance preferences, or boundaries applied to every story"></textarea>
             <div class="form-actions">
               <button class="button button-primary" id="save-player-profile-button" type="submit">Save</button>
               <button class="button button-secondary" id="close-player-profile-button" type="button">Close</button>
@@ -66,17 +67,23 @@
 
         <form class="new-story-form" id="new-story-form" hidden>
           <h3>Create a story</h3>
-          <section class="surprise-concept" id="surprise-concept-section" aria-label="Surprise from a genre or concept">
-            <h4>Surprise from a genre or concept</h4>
-            <label for="surprise-concept-input">Genre or concept (optional)</label>
+          <section class="surprise-concept" id="surprise-concept-section" aria-label="Generate from a genre or concept">
+            <h4>Generate from a genre or concept</h4>
+            <label for="surprise-concept-input">Genre or concept (leave blank for a surprise)</label>
             <input id="surprise-concept-input" type="text" maxlength="200"
                    placeholder="e.g. cyberpunk train heist, cozy tavern fantasy, noir mystery">
-            <button class="button button-secondary" id="surprise-concept-button" type="button">Generate from concept</button>
+            <button class="button button-secondary surprise-button" id="surprise-concept-button" type="button">Generate from concept</button>
           </section>
           <label for="story-title-input">Title</label>
           <input id="story-title-input" name="title" type="text" maxlength="200" required>
-          <label for="setup-prompt-input">Story setup</label>
-          <textarea id="setup-prompt-input" name="setup_prompt" rows="4" placeholder="Set the scene and describe the characters..."></textarea>
+          <label for="setup-prompt-input">Story setup &amp; premise</label>
+          <textarea id="setup-prompt-input" name="setup_prompt" rows="4" placeholder="Set the scene, core premise, and characters..."></textarea>
+          <label for="story-structure-select">Story structure (optional)</label>
+          <select id="story-structure-select" name="structure_mode">
+            <option value="">Blank (Freeform manual / Auto on Generate)</option>
+            <option value="three_act">Three-Act</option>
+            <option value="kishotenketsu">Kishōtenketsu</option>
+          </select>
           <label for="visual-style-select">Visual style</label>
           <select id="visual-style-select" name="visual_style">
             <option value="photorealistic">Photorealistic</option>
@@ -117,50 +124,84 @@
             <h2 id="active-story-title"></h2>
             <div class="chat-actions">
               <button class="button button-secondary" id="story-details-button" type="button"
-                      aria-controls="story-details-panel" aria-expanded="false">Memory &amp; Cast</button>
+                      aria-controls="story-details-panel" aria-expanded="false">Story Bible</button>
               <button class="button button-danger" id="delete-story-button" type="button">Delete story</button>
             </div>
           </div>
-          <section class="story-details-panel" id="story-details-panel" aria-label="Story memory and characters" hidden>
-            <form class="story-memory-form" id="story-memory-form">
-              <h3>Story memory &amp; setup</h3>
-              <label for="edit-setup-prompt">Story setup</label>
-              <textarea id="edit-setup-prompt" name="setup_prompt" rows="3"></textarea>
-              <label for="edit-story-memory">Story memory</label>
-              <textarea id="edit-story-memory" name="story_memory" rows="4"
-                        placeholder="Pinned facts, scene notes, ongoing state..."></textarea>
-              <label for="edit-visual-style">Visual style</label>
-              <select id="edit-visual-style" name="visual_style">
-                <option value="photorealistic">Photorealistic</option>
-                <option value="anime">Anime</option>
-                <option value="digital-art">Digital art</option>
-                <option value="oil-painting">Oil painting</option>
-                <option value="watercolor">Watercolor</option>
-              </select>
-              <div class="form-actions">
-                <button class="button button-primary" type="submit">Save memory</button>
-                <button class="button button-secondary" id="auto-memory-button" type="button">Auto-update from story</button>
-                <span class="story-memory-status" id="story-memory-status" aria-live="polite"></span>
-              </div>
-            </form>
+          <section class="story-details-panel" id="story-details-panel" aria-label="Story Bible, memory, and characters" hidden>
+            <div class="story-bible-tabs" role="tablist" aria-label="Story Bible sections">
+              <button class="story-bible-tab is-active" id="tab-story-bible" type="button" role="tab" aria-selected="true" aria-controls="story-bible-section">Arc &amp; Rules</button>
+              <button class="story-bible-tab" id="tab-memory-cast" type="button" role="tab" aria-selected="false" aria-controls="memory-cast-section">Memory &amp; Cast</button>
+            </div>
 
-            <section class="characters-section">
-              <h3>Characters</h3>
-              <ul class="character-list" id="character-list" aria-label="Characters"></ul>
-              <form class="character-form" id="character-form">
-                <label for="character-name-input">Name</label>
-                <input id="character-name-input" name="name" type="text" maxlength="200" required>
-                <label for="character-description-input">Personality &amp; role</label>
-                <textarea id="character-description-input" name="notes" rows="2"
-                          placeholder="Who they are, how they act, relationship to the story"></textarea>
-                <label for="character-appearance-input">Appearance (for photos)</label>
-                <textarea id="character-appearance-input" name="appearance" rows="2"
-                          placeholder="Physical traits: hair, eyes, build, outfit (used for photos)"></textarea>
+            <section class="story-bible-section" id="story-bible-section" role="tabpanel" aria-labelledby="tab-story-bible">
+              <div class="story-bible-header">
+                <h3>Story Bible</h3>
+                <span class="story-bible-mode-badge" id="story-bible-mode-badge">Freeform</span>
+              </div>
+              <ol class="story-bible-act-list" id="story-bible-act-list" aria-label="Story acts"></ol>
+              <form class="story-bible-form" id="story-bible-form">
+                <label for="story-bible-structure">Act structure</label>
+                <select id="story-bible-structure" name="structure_mode">
+                  <option value="freeform">Freeform (no acts)</option>
+                  <option value="three_act">Three-Act</option>
+                  <option value="kishotenketsu">Kishōtenketsu</option>
+                </select>
+                <div class="story-bible-act-inputs" id="story-bible-act-inputs"></div>
+                <div class="story-bible-rules-block">
+                  <h4>World rules</h4>
+                  <div class="story-bible-rules-list" id="story-bible-rules-list"></div>
+                  <button class="button button-secondary" id="add-world-rule-button" type="button">+ Add world rule</button>
+                </div>
                 <div class="form-actions">
-                  <button class="button button-primary" id="save-character-button" type="submit">Add character</button>
-                  <button class="button button-secondary" id="cancel-character-button" type="button" hidden>Cancel</button>
+                  <button class="button button-primary" id="save-story-bible-button" type="submit">Save Story Bible</button>
+                  <button class="button button-secondary" id="generate-story-bible-button" type="button">Generate Story Bible</button>
+                  <span class="story-memory-status" id="story-bible-status" aria-live="polite"></span>
                 </div>
               </form>
+            </section>
+
+            <section class="memory-cast-section" id="memory-cast-section" role="tabpanel" aria-labelledby="tab-memory-cast" hidden>
+              <form class="story-memory-form" id="story-memory-form">
+                <h3>Memory &amp; Cast</h3>
+                <label for="edit-setup-prompt">Story setup &amp; premise</label>
+                <textarea id="edit-setup-prompt" name="setup_prompt" rows="3"></textarea>
+                <label for="edit-story-memory">Story memory</label>
+                <textarea id="edit-story-memory" name="story_memory" rows="4"
+                          placeholder="Pinned facts, scene notes, ongoing state..."></textarea>
+                <label for="edit-visual-style">Visual style</label>
+                <select id="edit-visual-style" name="visual_style">
+                  <option value="photorealistic">Photorealistic</option>
+                  <option value="anime">Anime</option>
+                  <option value="digital-art">Digital art</option>
+                  <option value="oil-painting">Oil painting</option>
+                  <option value="watercolor">Watercolor</option>
+                </select>
+                <div class="form-actions">
+                  <button class="button button-primary" type="submit">Save memory</button>
+                  <button class="button button-secondary" id="auto-memory-button" type="button">Auto-update from story</button>
+                  <span class="story-memory-status" id="story-memory-status" aria-live="polite"></span>
+                </div>
+              </form>
+
+              <section class="characters-section">
+                <h3>Characters</h3>
+                <ul class="character-list" id="character-list" aria-label="Characters"></ul>
+                <form class="character-form" id="character-form">
+                  <label for="character-name-input">Name</label>
+                  <input id="character-name-input" name="name" type="text" maxlength="200" required>
+                  <label for="character-description-input">Personality &amp; role</label>
+                  <textarea id="character-description-input" name="notes" rows="2"
+                            placeholder="Who they are, how they act, relationship to the story"></textarea>
+                  <label for="character-appearance-input">Appearance (for photos)</label>
+                  <textarea id="character-appearance-input" name="appearance" rows="2"
+                            placeholder="Physical traits: hair, eyes, build, outfit (used for photos)"></textarea>
+                  <div class="form-actions">
+                    <button class="button button-primary" id="save-character-button" type="submit">Add character</button>
+                    <button class="button button-secondary" id="cancel-character-button" type="button" hidden>Cancel</button>
+                  </div>
+                </form>
+              </section>
             </section>
           </section>
           <div class="error-banner" id="error-banner" role="alert" hidden></div>
@@ -168,7 +209,15 @@
           <form class="composer" id="composer-form">
             <label class="visually-hidden" for="message-input">Your message</label>
             <textarea id="message-input" name="content" rows="1" placeholder="Write a message..." required></textarea>
-            <button class="button button-primary send-button" id="send-button" type="submit">Send</button>
+            <div class="composer-controls">
+              <label class="visually-hidden" for="reply-length-select">Reply length</label>
+              <select class="reply-length-select" id="reply-length-select" aria-label="Reply length" title="Reply length">
+                <option value="short">Short</option>
+                <option value="normal" selected>Normal</option>
+                <option value="detailed">Detailed</option>
+              </select>
+              <button class="button button-primary send-button" id="send-button" type="submit">Send</button>
+            </div>
           </form>
         </section>
       </main>

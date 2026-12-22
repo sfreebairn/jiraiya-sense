@@ -773,27 +773,15 @@ class NarratorRuleSurprisePromptTests(SurpriseTestCase):
 
 
 class SurpriseButtonHtmlTests(SurpriseTestCase):
-    def test_surprise_button_exists_in_stories_header(self) -> None:
+    def test_standalone_surprise_button_removed_from_stories_header(self) -> None:
         tree = self.html_tree()
-        button = find_by_id(tree, "surprise-story-button")
-        self.assertIsNotNone(button, "missing #surprise-story-button")
-        self.assertEqual(button["tag"], "button")
-        self.assertEqual(button["attrs"].get("type"), "button")
-        self.assertIn("Surprise me", node_text(button))
-        heading = find_by_id(tree, "new-story-button")
-        self.assertIsNotNone(heading)
-        parents = [a for a in ancestors(button)]
-        new_story_parents = [a for a in ancestors(heading)]
-        shared = [p for p in parents if p in new_story_parents and p["tag"] != "#root"]
-        self.assertTrue(
-            any("sidebar-heading" in p["attrs"].get("class", "") or p["tag"] == "aside" for p in shared),
-            "Surprise me should live in the Stories header area",
+        self.assertIsNone(
+            find_by_id(tree, "surprise-story-button"),
+            "standalone #surprise-story-button should be consolidated into #surprise-concept-button",
         )
-        sidebar = [a for a in parents if a["tag"] == "aside"]
-        self.assertTrue(sidebar, "Surprise me should be inside the Stories sidebar")
 
-    def test_surprise_button_has_button_styling(self) -> None:
-        button = find_by_id(self.html_tree(), "surprise-story-button")
+    def test_concept_button_has_surprise_styling(self) -> None:
+        button = find_by_id(self.html_tree(), "surprise-concept-button")
         self.assertIsNotNone(button)
         classes = button["attrs"].get("class", "").split()
         self.assertIn("button", classes)
@@ -855,7 +843,7 @@ class SurpriseConceptHtmlTests(SurpriseTestCase):
 class SurpriseJsTests(SurpriseTestCase):
     def test_js_references_all_surprise_elements(self) -> None:
         js = self.js()
-        for element_id in ("surprise-story-button", "surprise-concept-input", "surprise-concept-button"):
+        for element_id in ("surprise-concept-input", "surprise-concept-button"):
             with self.subTest(element_id=element_id):
                 self.assertIn(element_id, js)
 
@@ -876,7 +864,6 @@ class SurpriseJsTests(SurpriseTestCase):
 
     def test_js_disables_surprise_buttons_and_restores_in_finally(self) -> None:
         js = self.js()
-        self.assertIn("surprise-story-button", js)
         self.assertIn("surprise-concept-button", js)
         self.assertIn("disabled", js)
         self.assertIn("finally", js)

@@ -7,6 +7,7 @@ from dataclasses import asdict
 from fastapi import HTTPException
 
 from app.storage import StoryNotFoundError
+from app.story_bible import StoryBible
 
 __all__ = [
     "story_json",
@@ -19,6 +20,10 @@ __all__ = [
 def story_json(story) -> dict:
     data = asdict(story)
     data["visual_style"] = data.pop("style")
+    raw_bible = data.pop("story_bible", "")
+    bible = StoryBible.from_json(raw_bible)
+    if not bible.is_empty():
+        data["story_bible"] = bible.to_dict()
     return data
 
 

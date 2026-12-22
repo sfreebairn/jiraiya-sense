@@ -11,7 +11,7 @@ from fastapi.responses import StreamingResponse
 from app import __version__
 from app.images.vram import release_comfyui_memory_before_chat
 from app.llm.ollama import OllamaConnectionError, OllamaError
-from app.prompts import build_story_messages
+from app.prompts import build_story_messages, resolve_reply_length_options
 from app.routes.common import message_json, resolve_model, story_json
 from app.schemas import (
     ChatRequest,
@@ -20,6 +20,7 @@ from app.schemas import (
     UpdateMessageRequest,
 )
 from app.storage import MessageNotFoundError, StoryNotFoundError
+from app.story_bible import ACT_CHECK_INTERVAL, maybe_advance_story_act
 
 APP_NAME = "Jiraiya Sense"
 
@@ -99,14 +100,20 @@ def send_story_message(http_request: Request, story_id: int, request: StoryMessa
             detail="No model specified. Set a model for the story or OLLAMA_MODEL.",
         )
 
-    ollama_messages = build_story_messages(store, story, request.content)
+    ollama_messages = build_story_messages(
+        store,
+        story,
+        request.content,
+        reply_length=request.reply_length,
+    )
+    chat_options = resolve_reply_length_options(request.options, request.reply_length)
     release_comfyui_memory_before_chat(http_request.app.state)
 
     try:
         reply = http_request.app.state.ollama_client.chat(
             model=used_model,
             messages=ollama_messages,
-            options=request.options,
+            options=chat_options,
         )
     except OllamaConnectionError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -118,6 +125,16 @@ def send_story_message(http_request: Request, story_id: int, request: StoryMessa
     user_message = store.append_message(story_id, "user", request.content)
     assistant_message = store.append_message(story_id, "assistant", reply)
     updated_story = store.get_story(story_id)
+    assistant_count = sum(
+        1 for message in store.list_messages(story_id) if message.role == "assistant"
+    )
+    if assistant_count > 0 and assistant_count % ACT_CHECK_INTERVAL == 0:
+        updated_story = maybe_advance_story_act(
+            store,
+            updated_story,
+            http_request.app.state.ollama_client,
+            used_model,
+        )
     return {
         "story": story_json(updated_story),
         "model": used_model,
@@ -148,7 +165,13 @@ def stream_story_message(http_request: Request, story_id: int, request: StoryMes
             detail="No model specified. Set a model for the story or OLLAMA_MODEL.",
         )
 
-    ollama_messages = build_story_messages(store, story, request.content)
+    ollama_messages = build_story_messages(
+        store,
+        story,
+        request.content,
+        reply_length=request.reply_length,
+    )
+    chat_options = resolve_reply_length_options(request.options, request.reply_length)
     release_comfyui_memory_before_chat(http_request.app.state)
 
     def sse_event(name: str, data: dict) -> str:
@@ -160,7 +183,7 @@ def stream_story_message(http_request: Request, story_id: int, request: StoryMes
             for chunk in http_request.app.state.ollama_client.chat_stream(
                 model=used_model,
                 messages=ollama_messages,
-                options=request.options,
+                options=chat_options,
             ):
                 if chunk:
                     chunks.append(chunk)
@@ -180,6 +203,16 @@ def stream_story_message(http_request: Request, story_id: int, request: StoryMes
         user_message = store.append_message(story_id, "user", request.content)
         assistant_message = store.append_message(story_id, "assistant", reply)
         updated_story = store.get_story(story_id)
+        assistant_count = sum(
+            1 for message in store.list_messages(story_id) if message.role == "assistant"
+        )
+        if assistant_count > 0 and assistant_count % ACT_CHECK_INTERVAL == 0:
+            updated_story = maybe_advance_story_act(
+                store,
+                updated_story,
+                http_request.app.state.ollama_client,
+                used_model,
+            )
         yield sse_event(
             "done",
             {
@@ -264,7 +297,9 @@ def edit_and_resubmit_story_message(
         story,
         request.content,
         before_message_id=message_id,
+        reply_length=request.reply_length,
     )
+    chat_options = resolve_reply_length_options(request.options, request.reply_length)
     release_comfyui_memory_before_chat(http_request.app.state)
 
     def sse_event(name: str, data: dict) -> str:
@@ -276,7 +311,7 @@ def edit_and_resubmit_story_message(
             for chunk in http_request.app.state.ollama_client.chat_stream(
                 model=used_model,
                 messages=ollama_messages,
-                options=request.options,
+                options=chat_options,
             ):
                 if chunk:
                     chunks.append(chunk)
