@@ -1932,7 +1932,9 @@
   }
 
   async function saveStoryMemory(event) {
-    event.preventDefault();
+    if (event && typeof event.preventDefault === "function") {
+      event.preventDefault();
+    }
     if (!state.story) {
       return;
     }
@@ -2373,6 +2375,15 @@
     addInitialCharacterRow,
   );
   elements.storyMemoryForm.addEventListener("submit", saveStoryMemory);
+  if (elements.editVisualStyle) {
+    elements.editVisualStyle.addEventListener("change", () => saveStoryMemory());
+  }
+  if (elements.editArtEngine) {
+    elements.editArtEngine.addEventListener("change", () => saveStoryMemory());
+  }
+  if (elements.editModelSelect) {
+    elements.editModelSelect.addEventListener("change", () => saveStoryMemory());
+  }
   elements.autoMemoryButton.addEventListener("click", autoUpdateMemory);
   elements.characterForm.addEventListener("submit", saveCharacter);
   elements.cancelCharacterButton.addEventListener("click", resetCharacterForm);

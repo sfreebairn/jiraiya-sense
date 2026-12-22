@@ -65,7 +65,24 @@ def _supports_keyword(method, name: str) -> bool:
     )
 
 
-def _flux_generate_options(settings) -> dict:
+HYPER_FLUX_8STEP_LORA = "Hyper-FLUX.1-dev-8steps-lora.safetensors"
+
+
+def _flux_generate_options(settings, comfyui_client=None) -> dict:
+    configured_lora = (getattr(settings, "comfyui_flux_lora", "") or "").strip()
+    lora_strength = _setting(settings, "comfyui_flux_lora_strength", 0.85)
+    auto_hyper = False
+    if not configured_lora and comfyui_client is not None:
+        list_loras = getattr(comfyui_client, "list_loras", None)
+        if callable(list_loras):
+            try:
+                installed_loras = list_loras() or []
+            except Exception:
+                installed_loras = []
+            if HYPER_FLUX_8STEP_LORA in installed_loras:
+                configured_lora = HYPER_FLUX_8STEP_LORA
+                lora_strength = 0.125
+                auto_hyper = True
     return {
         "engine": "flux",
         "flux_unet": (getattr(settings, "comfyui_flux_unet", "") or "").strip() or None,
@@ -75,8 +92,9 @@ def _flux_generate_options(settings) -> dict:
         "flux_clip_l": _setting(settings, "comfyui_flux_clip_l", "clip_l.safetensors"),
         "flux_vae": _setting(settings, "comfyui_flux_vae", "ae.safetensors"),
         "flux_guidance": _setting(settings, "comfyui_flux_guidance", 3.5),
-        "flux_lora": (getattr(settings, "comfyui_flux_lora", "") or "").strip() or None,
-        "flux_lora_strength": _setting(settings, "comfyui_flux_lora_strength", 0.85),
+        "flux_lora": configured_lora or None,
+        "flux_lora_strength": lora_strength,
+        "_auto_hyper_steps": 8 if auto_hyper else None,
     }
 
 
@@ -315,10 +333,20 @@ def generate_message_image(
         settings = app.state.settings
         width = request.width if request and request.width is not None else _setting(settings, "comfyui_width", 768)
         height = request.height if request and request.height is not None else _setting(settings, "comfyui_height", 768)
-        default_steps = (
-            _setting(settings, "comfyui_flux_steps", 18)
+        flux_options = (
+            _flux_generate_options(settings, app.state.comfyui_client)
             if image_engine == "flux"
-            else _setting(settings, "comfyui_steps", 20)
+            else {}
+        )
+        auto_hyper_steps = flux_options.pop("_auto_hyper_steps", None)
+        default_steps = (
+            auto_hyper_steps
+            if image_engine == "flux" and auto_hyper_steps is not None
+            else (
+                _setting(settings, "comfyui_flux_steps", 18)
+                if image_engine == "flux"
+                else _setting(settings, "comfyui_steps", 20)
+            )
         )
         steps = request.steps if request and request.steps is not None else default_steps
         cfg = request.cfg if request and request.cfg is not None else _setting(settings, "comfyui_cfg", 7.0)
@@ -357,7 +385,7 @@ def generate_message_image(
                     lambda step, total: progress.set_render_step(progress_token, step, total)
                 )
             if image_engine == "flux":
-                for key, value in _flux_generate_options(settings).items():
+                for key, value in flux_options.items():
                     if _supports_keyword(generate_image, key):
                         generate_options[key] = value
 

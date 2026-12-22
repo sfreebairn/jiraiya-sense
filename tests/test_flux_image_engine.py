@@ -414,6 +414,31 @@ class FluxRouteIntegrationTests(unittest.TestCase):
         surprise_body = js[surprise_start : js.index("async function deleteStory(", surprise_start)]
         self.assertIn("elements.modelSelect", surprise_body)
         self.assertIn("elements.artEngineSelect", surprise_body)
+        self.assertIn('editVisualStyle.addEventListener("change"', js)
+        self.assertIn('editArtEngine.addEventListener("change"', js)
+        self.assertIn('editModelSelect.addEventListener("change"', js)
+
+    def test_hyper_flux_lora_auto_detected_with_8_steps_and_0125_strength(self) -> None:
+        # When no explicit flux_lora is configured in settings, if ComfyUI reports
+        # Hyper-FLUX.1-dev-8steps-lora.safetensors installed, automatically use it
+        # at 8 steps and strength 0.125.
+        self.app.state.settings = Settings(
+            db_path=str(self.root / "test.db"),
+            images_dir=str(self.root / "images"),
+            ollama_model="test-model",
+            comfyui_engine="flux",
+            comfyui_flux_unet="flux1-dev-Q4_K_S.gguf",
+        )
+        self.comfy.list_loras = lambda: ["Hyper-FLUX.1-dev-8steps-lora.safetensors"]
+        story = self.store.create_story("Fast Flux", style="photorealistic")
+        msg = self.store.append_message(story.id, "assistant", "Sunlight pours through the tall windows.")
+
+        resp = self.client.post(f"/api/stories/{story.id}/messages/{msg.id}/image")
+        self.assertEqual(resp.status_code, 200, resp.text)
+        call = self.comfy.generate_calls[-1]
+        self.assertEqual(call["flux_lora"], "Hyper-FLUX.1-dev-8steps-lora.safetensors")
+        self.assertAlmostEqual(call["flux_lora_strength"], 0.125)
+        self.assertEqual(call["steps"], 8)
 
 
 if __name__ == "__main__":

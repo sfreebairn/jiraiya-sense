@@ -215,12 +215,22 @@ def _render_portrait_image(
         if (image_engine or "").strip().lower() in {"sdxl", "flux"}
         else _setting(settings, "comfyui_engine", "sdxl").lower()
     )
+    flux_options = (
+        _flux_generate_options(settings, app.state.comfyui_client)
+        if effective_engine == "flux"
+        else {}
+    )
+    auto_hyper_steps = flux_options.pop("_auto_hyper_steps", None)
     width = _setting(settings, "comfyui_width", 768)
     height = _setting(settings, "comfyui_height", 768)
     steps = (
-        _setting(settings, "comfyui_flux_steps", 18)
-        if effective_engine == "flux"
-        else _setting(settings, "comfyui_steps", 20)
+        auto_hyper_steps
+        if effective_engine == "flux" and auto_hyper_steps is not None
+        else (
+            _setting(settings, "comfyui_flux_steps", 18)
+            if effective_engine == "flux"
+            else _setting(settings, "comfyui_steps", 20)
+        )
     )
     cfg = _setting(settings, "comfyui_cfg", 7.0)
     sampler_name = _setting(settings, "comfyui_sampler", "euler")
@@ -252,7 +262,7 @@ def _render_portrait_image(
                 lambda step, total: progress.set_render_step(progress_token, step, total)
             )
         if effective_engine == "flux":
-            options.update(_flux_generate_options(settings))
+            options.update(flux_options)
         return generate_image(
             positive_prompt,
             DEFAULT_NEGATIVE_PROMPT,

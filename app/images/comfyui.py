@@ -99,6 +99,22 @@ class ComfyUIClient:
                 return [name for name in unets if isinstance(name, str)]
         return []
 
+    def list_loras(self) -> list[str]:
+        """Return installed LoRA filenames from ComfyUI's LoraLoaderModelOnly."""
+        try:
+            data = self._json("GET", "/object_info/LoraLoaderModelOnly")
+        except Exception as exc:
+            logger.debug("LoRA listing failed: %s", exc)
+            return []
+        loader = data.get("LoraLoaderModelOnly")
+        required = loader.get("input", {}).get("required", {}) if isinstance(loader, dict) else {}
+        choices = required.get("lora_name") if isinstance(required, dict) else None
+        if isinstance(choices, list) and choices:
+            loras = choices[0]
+            if isinstance(loras, list):
+                return [name for name in loras if isinstance(name, str)]
+        return []
+
     def flux_available(self) -> bool:
         """Return True when ComfyUI-GGUF and FluxGuidance nodes are loaded."""
         try:
