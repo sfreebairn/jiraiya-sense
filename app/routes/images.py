@@ -238,6 +238,7 @@ def generate_message_image(
             positive_prompt,
             from_model=from_model,
             player_character_ids=player_character_ids,
+            all_characters=characters,
         )
         positive_prompt = finalize_scene_prompt(
             positive_prompt,

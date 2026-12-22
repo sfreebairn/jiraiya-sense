@@ -292,7 +292,8 @@ def render_story_bible_prompt(bible: StoryBible | dict[str, Any] | str | None) -
         "STORY BIBLE (GM GUIDANCE)",
         "Preserve player freedom: never dictate the player's actions, thoughts, or "
         "decisions, and do not railroad them. Offer natural in-world hooks and "
-        "openings, not forced outcomes.",
+        "openings, not forced outcomes. Pace slowly across many turns—never rush "
+        "to finish an act or time-skip through a whole scene in one reply.",
     ]
     if bible.premise:
         lines.append(f"Premise: {bible.premise}")

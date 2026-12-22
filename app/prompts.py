@@ -17,6 +17,51 @@ NARRATOR_RULE = (
     "Only narrate the world, the environment, and the other characters (NPCs), "
     "then stop to let the user decide their own character's thoughts, words, and actions."
 )
+PACING_RULE = (
+    "Stay in the immediate moment: narrate only the next immediate reaction, "
+    "dialogue exchange, or beat. Never time-skip ahead through a whole evening, "
+    "night, day, or multiple scenes in a single reply, then stop and wait for "
+    "the user."
+)
+REPLY_LENGTH_SETTINGS: dict[str, dict[str, object]] = {
+    "short": {
+        "instruction": (
+            "Reply length: Short (1-2 concise paragraphs, roughly 50-110 words, "
+            "focused on quick back-and-forth dialogue and immediate reactions)."
+        ),
+        "num_predict": 220,
+    },
+    "normal": {
+        "instruction": (
+            "Reply length: Normal (2-3 focused paragraphs, roughly 120-240 words, "
+            "staying inside the current beat)."
+        ),
+        "num_predict": 420,
+    },
+    "detailed": {
+        "instruction": (
+            "Reply length: Detailed (3-5 rich paragraphs, roughly 260-480 words "
+            "of sensory detail while still staying in the current beat without "
+            "time-skipping)."
+        ),
+        "num_predict": 800,
+    },
+}
+
+
+def resolve_reply_length_options(
+    options: dict | None,
+    reply_length: str | None,
+) -> dict | None:
+    """Attach a default num_predict cap when reply_length is specified."""
+    key = (reply_length or "").strip().lower()
+    preset = REPLY_LENGTH_SETTINGS.get(key)
+    if preset is None:
+        return options
+    merged = dict(options) if isinstance(options, dict) else {}
+    if "num_predict" not in merged:
+        merged["num_predict"] = preset["num_predict"]
+    return merged
 VISUAL_STYLES = {"photorealistic", "anime", "digital-art", "oil-painting", "watercolor"}
 
 
@@ -223,6 +268,7 @@ def build_story_messages(
     content: str,
     *,
     before_message_id: int | None = None,
+    reply_length: str | None = None,
 ) -> list[dict[str, str]]:
     sections: list[str] = []
     if story.setup_prompt.strip():
@@ -246,6 +292,12 @@ def build_story_messages(
         sections.append("Characters:\n" + "\n".join(character_lines))
     if story.style.strip():
         sections.append("Visual style: " + story.style.strip())
+    if reply_length:
+        length_key = reply_length.strip().lower()
+        length_preset = REPLY_LENGTH_SETTINGS.get(
+            length_key, REPLY_LENGTH_SETTINGS["normal"]
+        )
+        sections.append(PACING_RULE + " " + str(length_preset["instruction"]))
     sections.append(NARRATOR_RULE)
 
     ollama_messages: list[dict[str, str]] = [
@@ -280,12 +332,19 @@ def build_scene_image_prompt_messages(
         "mentioned in rumors, whispers, dialogue, memories, or off-screen). "
         "positive_prompt must be a comma-separated list of short, concrete English "
         "visual tags and descriptive phrases, at most 60 words, in this order: "
-        "visual style, the visible subjects and their physical appearance (face, "
-        "hair, build, clothing), their pose or action, the exact setting or "
-        "environment, lighting, and camera angle or framing. "
-        "Depict the moment in the target scene. Include every character who is "
-        "physically visible in the target scene and describe them with their "
-        "appearance descriptions. If a Cast character is marked as the player "
+        "visual style, headcount and framing, the visible subjects with concise "
+        "key appearance traits (hair, build, clothing—about 5-8 words per person, "
+        "never copying long bios), their specific action, pose, expression, and "
+        "interaction with each other, concrete props or objects in the scene, "
+        "and the exact setting, environment, and lighting. "
+        "Dedicate at least half of positive_prompt to what is actively happening "
+        "in the target scene—pose, movement, interaction, expressions, props, "
+        "setting details, and mood—so the illustration tells the story of the "
+        "moment rather than a static portrait. "
+        "Include every character who is physically visible in the target scene "
+        "and describe them using concise highlights from their appearance "
+        "descriptions (especially brief if a character already has a reference "
+        "portrait). If a Cast character is marked as the player "
         'character ("you"), depict "you" as that character—do not add a separate '
         "protagonist. Only describe what can be seen. "
         "When two or more people appear, put the exact headcount and a wide "
@@ -322,11 +381,17 @@ def build_scene_image_prompt_messages(
         is_player = bool(
             player_character_ids and getattr(character, "id", None) in player_character_ids
         )
-        label = (
-            f'{character.name} (the player character, "you")'
-            if is_player
-            else character.name
-        )
+        notes = (getattr(character, "notes", "") or "").strip()
+        short_notes = notes[:80].rstrip(" ,;.") if notes else ""
+        has_portrait = bool(getattr(character, "reference_image_path", None))
+        if is_player:
+            label = f'{character.name} (the player character, "you")'
+        elif short_notes:
+            label = f"{character.name} ({short_notes})"
+        else:
+            label = character.name
+        if has_portrait:
+            label += " [has reference portrait—keep appearance brief]"
         character_lines.append(f"- {label}: {appearance}")
     if character_lines:
         details.append("Character appearances:\n" + "\n".join(character_lines))
@@ -622,6 +687,76 @@ def _distinctive_name_tokens(characters) -> dict[int, list[str]]:
     }
 
 
+_RELATIONSHIP_ALIAS_GROUPS: tuple[frozenset[str], ...] = (
+    frozenset({"dad", "father", "papa", "daddy"}),
+    frozenset({"mom", "mother", "mama", "mommy"}),
+    frozenset({"brother", "bro"}),
+    frozenset({"sister", "sis"}),
+    frozenset({"husband"}),
+    frozenset({"wife"}),
+    frozenset({"son"}),
+    frozenset({"daughter"}),
+    frozenset({"uncle"}),
+    frozenset({"aunt"}),
+    frozenset({"grandfather", "grandpa"}),
+    frozenset({"grandmother", "grandma"}),
+    frozenset({"boss", "manager"}),
+    frozenset({"teacher", "sensei", "professor", "mentor"}),
+    frozenset({"doctor"}),
+    frozenset({"nurse"}),
+    frozenset({"captain", "commander"}),
+    frozenset({"landlord"}),
+    frozenset({"bartender"}),
+    frozenset({"neighbor", "neighbour"}),
+    frozenset({"king"}),
+    frozenset({"queen"}),
+    frozenset({"prince"}),
+    frozenset({"princess"}),
+    frozenset({"boyfriend"}),
+    frozenset({"girlfriend"}),
+)
+
+
+def _relationship_mentioned_characters(cast: list, text: str, already_matched: list) -> list:
+    if not text or not cast:
+        return []
+    text_words = {word.casefold() for word in re.findall(r"[A-Za-z]+", text)}
+    active_groups = [group for group in _RELATIONSHIP_ALIAS_GROUPS if text_words & group]
+    if not active_groups:
+        return []
+    matched_names = {
+        (getattr(c, "name", "") or "").strip().casefold()
+        for c in already_matched
+        if (getattr(c, "name", "") or "").strip()
+    }
+    additions: list = []
+    for group in active_groups:
+        candidates = []
+        for character in cast:
+            if character in already_matched or character in additions:
+                continue
+            notes = getattr(character, "notes", "") or ""
+            if not isinstance(notes, str) or not notes.strip():
+                continue
+            note_words = {word.casefold() for word in re.findall(r"[A-Za-z]+", notes)}
+            if note_words & group:
+                candidates.append(character)
+        if len(candidates) == 1:
+            additions.append(candidates[0])
+        elif len(candidates) > 1 and matched_names:
+            linked = [
+                c
+                for c in candidates
+                if any(
+                    re.search(rf"(?<!\w){re.escape(name)}(?!\w)", getattr(c, "notes", "") or "", re.IGNORECASE)
+                    for name in matched_names
+                )
+            ]
+            if len(linked) == 1:
+                additions.append(linked[0])
+    return additions
+
+
 def _mentioned_characters(characters, text: str) -> list:
     cast = list(characters or ())
     distinctive = _distinctive_name_tokens(cast)
@@ -637,6 +772,9 @@ def _mentioned_characters(characters, text: str) -> list:
             if re.search(rf"(?<!\w){re.escape(token)}(?!\w)", text, re.IGNORECASE):
                 mentioned.append(character)
                 break
+    for related in _relationship_mentioned_characters(cast, text, mentioned):
+        if related not in mentioned:
+            mentioned.append(related)
     return mentioned
 
 
@@ -704,6 +842,7 @@ def resolve_visible_scene_characters(
     *,
     from_model: bool,
     player_character_ids: set[int] | None = None,
+    all_characters=None,
 ) -> list:
     """Narrow candidate scene characters to those physically visible in the scene.
 
@@ -714,7 +853,8 @@ def resolve_visible_scene_characters(
     keeps ``scene_characters`` unchanged.
     """
     candidates = list(scene_characters or ())
-    if not candidates or not from_model:
+    pool = list(all_characters) if all_characters is not None else candidates
+    if not pool or not from_model:
         return candidates
 
     raw_visible = (
@@ -725,9 +865,9 @@ def resolve_visible_scene_characters(
         if not visible_entries:
             return []
         joined_visible = ", ".join(visible_entries)
-        matched = _mentioned_characters(candidates, joined_visible)
+        matched = _mentioned_characters(pool, joined_visible)
         if player_character_ids and _PLAYER_PROMPT_WORDS.search(joined_visible):
-            for character in candidates:
+            for character in pool:
                 if (
                     getattr(character, "id", None) in player_character_ids
                     and character not in matched

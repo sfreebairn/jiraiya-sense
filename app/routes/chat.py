@@ -11,7 +11,7 @@ from fastapi.responses import StreamingResponse
 from app import __version__
 from app.images.vram import release_comfyui_memory_before_chat
 from app.llm.ollama import OllamaConnectionError, OllamaError
-from app.prompts import build_story_messages
+from app.prompts import build_story_messages, resolve_reply_length_options
 from app.routes.common import message_json, resolve_model, story_json
 from app.schemas import (
     ChatRequest,
@@ -100,14 +100,20 @@ def send_story_message(http_request: Request, story_id: int, request: StoryMessa
             detail="No model specified. Set a model for the story or OLLAMA_MODEL.",
         )
 
-    ollama_messages = build_story_messages(store, story, request.content)
+    ollama_messages = build_story_messages(
+        store,
+        story,
+        request.content,
+        reply_length=request.reply_length,
+    )
+    chat_options = resolve_reply_length_options(request.options, request.reply_length)
     release_comfyui_memory_before_chat(http_request.app.state)
 
     try:
         reply = http_request.app.state.ollama_client.chat(
             model=used_model,
             messages=ollama_messages,
-            options=request.options,
+            options=chat_options,
         )
     except OllamaConnectionError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -159,7 +165,13 @@ def stream_story_message(http_request: Request, story_id: int, request: StoryMes
             detail="No model specified. Set a model for the story or OLLAMA_MODEL.",
         )
 
-    ollama_messages = build_story_messages(store, story, request.content)
+    ollama_messages = build_story_messages(
+        store,
+        story,
+        request.content,
+        reply_length=request.reply_length,
+    )
+    chat_options = resolve_reply_length_options(request.options, request.reply_length)
     release_comfyui_memory_before_chat(http_request.app.state)
 
     def sse_event(name: str, data: dict) -> str:
@@ -171,7 +183,7 @@ def stream_story_message(http_request: Request, story_id: int, request: StoryMes
             for chunk in http_request.app.state.ollama_client.chat_stream(
                 model=used_model,
                 messages=ollama_messages,
-                options=request.options,
+                options=chat_options,
             ):
                 if chunk:
                     chunks.append(chunk)
@@ -285,7 +297,9 @@ def edit_and_resubmit_story_message(
         story,
         request.content,
         before_message_id=message_id,
+        reply_length=request.reply_length,
     )
+    chat_options = resolve_reply_length_options(request.options, request.reply_length)
     release_comfyui_memory_before_chat(http_request.app.state)
 
     def sse_event(name: str, data: dict) -> str:
@@ -297,7 +311,7 @@ def edit_and_resubmit_story_message(
             for chunk in http_request.app.state.ollama_client.chat_stream(
                 model=used_model,
                 messages=ollama_messages,
-                options=request.options,
+                options=chat_options,
             ):
                 if chunk:
                     chunks.append(chunk)

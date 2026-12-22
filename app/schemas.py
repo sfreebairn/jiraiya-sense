@@ -52,6 +52,7 @@ class StoryMessageRequest(BaseModel):
     content: str
     model: str | None = None
     options: dict | None = None
+    reply_length: str | None = None
 
 
 class UpdateMessageRequest(BaseModel):

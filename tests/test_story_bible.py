@@ -350,6 +350,88 @@ class StoryBibleApiTests(unittest.TestCase):
         self.assertIn("Captain Vex", names)
         self.assertEqual(data["story"]["story_bible"]["current_act"], "confrontation")
 
+    def test_reply_length_and_anti_timeskip_pacing_rules(self) -> None:
+        story_id = self.client.post(
+            "/api/stories",
+            json={"title": "Dinner Scene", "structure_mode": "three_act"},
+        ).json()["story"]["id"]
+        self.ollama.replies = ["She sets the pot on the stove."]
+        resp = self.client.post(
+            f"/api/stories/{story_id}/messages",
+            json={"content": "She hurried to make dinner.", "reply_length": "short"},
+        )
+        self.assertEqual(resp.status_code, 201, resp.text)
+        call = self.ollama.chat_calls[-1]
+        system = call["messages"][0]["content"].lower()
+        self.assertIn("time-skip", system)
+        self.assertIn("short", system)
+        self.assertIsInstance(call["options"], dict)
+        self.assertLessEqual(call["options"]["num_predict"], 250)
+
+        # Detailed allows more tokens, while omitting reply_length leaves options None.
+        self.client.post(
+            f"/api/stories/{story_id}/messages",
+            json={"content": "Describe the kitchen.", "reply_length": "detailed"},
+        )
+        self.assertGreaterEqual(self.ollama.chat_calls[-1]["options"]["num_predict"], 700)
+
+        # Omitting reply_length leaves chat options None (third turn also runs act check).
+        freeform_id = self.client.post("/api/stories", json={"title": "Free"}).json()["story"]["id"]
+        self.client.post(
+            f"/api/stories/{freeform_id}/messages",
+            json={"content": "Next beat."},
+        )
+        self.assertIsNone(self.ollama.chat_calls[-1]["options"])
+
+    def test_relationship_in_character_notes_matches_scene_cast_for_photo(self) -> None:
+        from app.prompts import build_scene_image_prompt_messages, scene_cast_characters
+        from types import SimpleNamespace
+
+        kiki = SimpleNamespace(id=1, name="Kiki", appearance="black hair, school skirt", notes="student")
+        mr_hunday = SimpleNamespace(
+            id=2, name="Mr Hunday", appearance="grey hair, glasses, cardigan", notes="Kiki's dad"
+        )
+        other = SimpleNamespace(
+            id=3, name="Orsimer", appearance="bald muscular man", notes="stranger from the train"
+        )
+        target = SimpleNamespace(id=10, role="assistant", content="Kiki and her dad sat down to eat dinner.")
+        selected = scene_cast_characters([kiki, mr_hunday, other], target, [target])
+        names = [c.name for c in selected]
+        self.assertIn("Kiki", names)
+        self.assertIn("Mr Hunday", names)
+        self.assertNotIn("Orsimer", names)
+
+        story = SimpleNamespace(style="photorealistic", setup_prompt="", story_memory="")
+        prompt_msgs = build_scene_image_prompt_messages(story, [kiki, mr_hunday, other], [target], target)
+        user_text = prompt_msgs[1]["content"]
+        self.assertIn("Mr Hunday", user_text)
+        self.assertIn("grey hair, glasses, cardigan", user_text)
+        self.assertNotIn("Orsimer", user_text)
+
+    def test_scene_image_prompt_prioritizes_scene_action_and_concise_appearances(self) -> None:
+        from app.prompts import build_scene_image_prompt_messages
+        from types import SimpleNamespace
+
+        kiki = SimpleNamespace(
+            id=1,
+            name="Kiki",
+            appearance="long dark hair, school skirt",
+            notes="student",
+            reference_image_path="portrait_kiki.png",
+        )
+        story = SimpleNamespace(style="photorealistic", setup_prompt="", story_memory="")
+        target = SimpleNamespace(
+            id=1,
+            role="assistant",
+            content="Kiki ladles steaming soup into bowls at the warm wooden kitchen table.",
+        )
+        msgs = build_scene_image_prompt_messages(story, [kiki], [target], target)
+        system = msgs[0]["content"].lower()
+        user = msgs[1]["content"].lower()
+        self.assertIn("props", system)
+        self.assertIn("interaction", system)
+        self.assertIn("reference portrait", user)
+
 
 # ---------------------------------------------------------------------------
 # Part E: Mobile-first Story Bible UI & removed Surprise me button
@@ -390,6 +472,20 @@ class StoryBibleUiTests(unittest.TestCase):
         css = self.css()
         self.assertIn(".story-bible-tabs", css)
         self.assertIn(".story-act-item.is-current", css)
+
+    def test_sidebar_form_open_reclaims_empty_state_and_topbar_space(self) -> None:
+        js = self.js()
+        css = self.css()
+        self.assertIn("sidebar-form-open", js)
+        self.assertIn(".app-shell.sidebar-form-open .story-sidebar", css)
+        self.assertIn(".app-shell.sidebar-form-open .chat-panel", css)
+        self.assertIn(".app-shell.sidebar-form-open .topbar", css)
+
+    def test_reply_length_selector_in_composer(self) -> None:
+        html = self.html()
+        js = self.js()
+        self.assertIn('id="reply-length-select"', html)
+        self.assertIn("reply_length", js)
 
 
 if __name__ == "__main__":

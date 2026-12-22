@@ -210,7 +210,15 @@
           <form class="composer" id="composer-form">
             <label class="visually-hidden" for="message-input">Your message</label>
             <textarea id="message-input" name="content" rows="1" placeholder="Write a message..." required></textarea>
-            <button class="button button-primary send-button" id="send-button" type="submit">Send</button>
+            <div class="composer-controls">
+              <label class="visually-hidden" for="reply-length-select">Reply length</label>
+              <select class="reply-length-select" id="reply-length-select" aria-label="Reply length" title="Reply length">
+                <option value="short">Short</option>
+                <option value="normal" selected>Normal</option>
+                <option value="detailed">Detailed</option>
+              </select>
+              <button class="button button-primary send-button" id="send-button" type="submit">Send</button>
+            </div>
           </form>
         </section>
       </main>

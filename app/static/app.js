@@ -70,6 +70,7 @@
     transcript: document.getElementById("chat-transcript"),
     composerForm: document.getElementById("composer-form"),
     messageInput: document.getElementById("message-input"),
+    replyLengthSelect: document.getElementById("reply-length-select"),
     sendButton: document.getElementById("send-button"),
     errorBanner: document.getElementById("error-banner"),
     statusDot: document.getElementById("status-dot"),
@@ -135,14 +136,44 @@
     return data;
   }
 
-  function setComposerEnabled(enabled) {
-    elements.messageInput.disabled = !enabled || state.sending;
-    elements.sendButton.disabled = !enabled || state.sending;
+  function selectedReplyLength() {
+    return elements.replyLengthSelect ? elements.replyLengthSelect.value : "normal";
+  }
+
+  if (elements.replyLengthSelect) {
+    try {
+      const savedLength = window.localStorage.getItem("jiraiya-sense:reply-length");
+      if (savedLength && ["short", "normal", "detailed"].includes(savedLength)) {
+        elements.replyLengthSelect.value = savedLength;
+      }
+    } catch (error) {
+      // Ignore storage failures in private browsing.
+    }
+    elements.replyLengthSelect.addEventListener("change", () => {
+      try {
+        window.localStorage.setItem(
+          "jiraiya-sense:reply-length",
+          elements.replyLengthSelect.value,
+        );
+      } catch (error) {
+        // Ignore storage failures.
+      }
+    });
+  }
+
+  function syncMessageEditButtons() {
+    const disabled = !state.story || state.sending;
     for (const editButton of elements.transcript.querySelectorAll(
       ".edit-message-button",
     )) {
-      editButton.disabled = !enabled || state.sending;
+      editButton.disabled = disabled;
     }
+  }
+
+  function setComposerEnabled(enabled) {
+    elements.messageInput.disabled = !enabled || state.sending;
+    elements.sendButton.disabled = !enabled || state.sending;
+    syncMessageEditButtons();
   }
 
   function renderStoryList() {
@@ -317,6 +348,7 @@
         activeEditInput.value.length,
       );
     }
+    syncMessageEditButtons();
   }
 
   function startEditMessage(messageId) {
@@ -435,7 +467,10 @@
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ content: nextContent }),
+            body: JSON.stringify({
+              content: nextContent,
+              reply_length: selectedReplyLength(),
+            }),
           },
         );
       } catch (error) {
@@ -820,8 +855,16 @@
       resetCharacterForm();
       elements.emptyState.hidden = true;
       elements.chatView.hidden = false;
-      setComposerEnabled(true);
+      elements.newStoryForm.hidden = true;
+      if (elements.playerProfilePanel) {
+        elements.playerProfilePanel.hidden = true;
+        if (elements.playerProfileButton) {
+          elements.playerProfileButton.setAttribute("aria-expanded", "false");
+        }
+      }
+      syncSidebarFormLayout();
       renderMessages();
+      setComposerEnabled(true);
       renderStoryList();
       revealChatHeading();
     } catch (error) {
@@ -975,6 +1018,7 @@
       resetInitialCharacters();
       elements.modelSelect.value = state.preferredModel;
       elements.newStoryForm.hidden = true;
+      syncSidebarFormLayout();
       await refreshStories();
       await openStory(data.story.id);
     } catch (error) {
@@ -1009,6 +1053,7 @@
       await refreshStories();
       elements.newStoryForm.reset();
       elements.newStoryForm.hidden = true;
+      syncSidebarFormLayout();
       elements.surpriseConceptInput.value = "";
       resetInitialCharacters();
       elements.modelSelect.value = state.preferredModel;
@@ -1824,7 +1869,10 @@
         response = await fetch(`/api/stories/${state.story.id}/messages/stream`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ content }),
+          body: JSON.stringify({
+            content,
+            reply_length: selectedReplyLength(),
+          }),
         });
       } catch (error) {
         showError("Unable to reach the server. Check your connection and try again.");
@@ -1978,22 +2026,35 @@
     }
   }
 
+  function syncSidebarFormLayout() {
+    const formOpen = Boolean(
+      (elements.newStoryForm && !elements.newStoryForm.hidden) ||
+      (elements.playerProfilePanel && !elements.playerProfilePanel.hidden),
+    );
+    if (elements.appShell) {
+      elements.appShell.classList.toggle("sidebar-form-open", formOpen);
+    }
+  }
+
   if (elements.playerProfileButton && elements.playerProfilePanel) {
     elements.playerProfileButton.addEventListener("click", () => {
       const opening = elements.playerProfilePanel.hidden;
       elements.playerProfilePanel.hidden = !opening;
       elements.playerProfileButton.setAttribute("aria-expanded", String(opening));
       if (opening) {
+        elements.newStoryForm.hidden = true;
         setChatHeadingHidden(false);
         elements.playerProfileStatus.textContent = "";
         loadPlayerProfile();
       }
+      syncSidebarFormLayout();
     });
   }
   if (elements.closePlayerProfileButton && elements.playerProfilePanel) {
     elements.closePlayerProfileButton.addEventListener("click", () => {
       elements.playerProfilePanel.hidden = true;
       elements.playerProfileButton.setAttribute("aria-expanded", "false");
+      syncSidebarFormLayout();
     });
   }
   if (elements.playerProfileForm) {
@@ -2030,6 +2091,12 @@
   elements.newStoryButton.addEventListener("click", () => {
     elements.newStoryForm.hidden = !elements.newStoryForm.hidden;
     if (!elements.newStoryForm.hidden) {
+      if (elements.playerProfilePanel) {
+        elements.playerProfilePanel.hidden = true;
+        if (elements.playerProfileButton) {
+          elements.playerProfileButton.setAttribute("aria-expanded", "false");
+        }
+      }
       // Keep the top chrome (banner + Stories) visible while creating a story.
       setChatHeadingHidden(false);
       formSessionDefaultStyle = elements.styleSelect.value;
@@ -2039,6 +2106,7 @@
       }
       elements.titleInput.focus();
     }
+    syncSidebarFormLayout();
   });
   elements.surpriseConceptButton.addEventListener("click", () => {
     createSurpriseStory(elements.surpriseConceptButton);
@@ -2052,6 +2120,7 @@
   elements.cancelNewStoryButton.addEventListener("click", () => {
     resetInitialCharacters();
     elements.newStoryForm.hidden = true;
+    syncSidebarFormLayout();
   });
   if (elements.tabStoryBible) {
     elements.tabStoryBible.addEventListener("click", () => setStoryBibleTab("bible"));

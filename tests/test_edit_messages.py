@@ -279,6 +279,7 @@ class MessageEditFrontendTests(unittest.TestCase):
         self.assertIn('method: "PATCH"', js)
         self.assertIn("/edit/stream", js)
         self.assertIn("Save & resubmit", js)
+        self.assertIn("syncMessageEditButtons", js)
         self.assertNotIn("innerHTML", js)
         self.assertIn(".edit-message-button", css)
         self.assertIn(".message-edit-form", css)
