@@ -384,6 +384,10 @@ class FluxRouteIntegrationTests(unittest.TestCase):
         self.assertIn("formatModelDisplayName", js)
         self.assertIn("Server default (", js)
         self.assertNotIn("innerHTML", js)
+        surprise_start = js.index("async function createSurpriseStory(")
+        surprise_body = js[surprise_start : js.index("async function deleteStory(", surprise_start)]
+        self.assertIn("elements.modelSelect", surprise_body)
+        self.assertIn("elements.artEngineSelect", surprise_body)
 
 
 if __name__ == "__main__":

@@ -1144,8 +1144,10 @@
 
   async function createSurpriseStory(button) {
     const body = {};
-    if (state.preferredModel) {
-      body.model = state.preferredModel;
+    const selectedModel =
+      (elements.modelSelect && elements.modelSelect.value) || state.preferredModel;
+    if (selectedModel) {
+      body.model = selectedModel;
     }
     const concept = elements.surpriseConceptInput.value.trim();
     if (concept) {
