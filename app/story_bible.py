@@ -276,7 +276,11 @@ class StoryBible:
             return cls()
 
 
-def render_story_bible_prompt(bible: StoryBible | dict[str, Any] | str | None) -> str:
+def render_story_bible_prompt(
+    bible: StoryBible | dict[str, Any] | str | None,
+    *,
+    include_premise: bool = True,
+) -> str:
     """Render a compact, non-railroading Story Bible block for the chat system prompt."""
     if isinstance(bible, str):
         bible = StoryBible.from_json(bible)
@@ -287,6 +291,12 @@ def render_story_bible_prompt(bible: StoryBible | dict[str, Any] | str | None) -
 
     if bible.is_empty():
         return ""
+    if (
+        not include_premise
+        and bible.structure_mode is NarrativeStructure.FREEFORM
+        and not bible.world_rules
+    ):
+        return ""
 
     lines = [
         "STORY BIBLE (GM GUIDANCE)",
@@ -295,7 +305,7 @@ def render_story_bible_prompt(bible: StoryBible | dict[str, Any] | str | None) -
         "openings, not forced outcomes. Pace slowly across many turns—never rush "
         "to finish an act or time-skip through a whole scene in one reply.",
     ]
-    if bible.premise:
+    if include_premise and bible.premise:
         lines.append(f"Premise: {bible.premise}")
 
     act = bible.current_act_obj()
@@ -447,9 +457,8 @@ def build_story_bible_generation_messages(
     system = (
         "You create a compact, concrete Story Bible for an interactive roleplay story. "
         "Reply with ONLY a single JSON object and nothing else. "
-        'Keys: "premise" (1-2 concrete sentences about this specific story), "acts" '
-        '(array), and "world_rules" (2-4 concrete objects with string "text" and '
-        'boolean "hard_constraint"). '
+        'Keys: "acts" (array) and "world_rules" (2-4 concrete objects with string '
+        '"text" and boolean "hard_constraint"). '
         + act_instruction
         + " Keep every entry specific, grounded, and short."
     )

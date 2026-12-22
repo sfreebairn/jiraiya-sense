@@ -580,6 +580,48 @@ class StoryBibleApiTests(unittest.TestCase):
         self.assertTrue(any(s["step"] == 12 and s["total_steps"] == 24 for s in seen_snapshots), seen_snapshots)
         self.assertFalse(self.app.state.image_progress.snapshot()["active"])
 
+    def test_chat_prompt_does_not_duplicate_premise_when_setup_prompt_present(self) -> None:
+        story = self.store.create_story(
+            "Combined Setup",
+            setup_prompt="A lantern-lit harbour mystery where magic is taxed.",
+        )
+        self.client.put(
+            f"/api/stories/{story.id}/story-bible",
+            json={
+                "premise": "A lantern-lit harbour mystery where magic is taxed.",
+                "structure_mode": "three_act",
+                "world_rules": [{"text": "No unregistered spells.", "hard_constraint": True}],
+            },
+        )
+        self.ollama.replies = ["Fog drifts over the pier."]
+        resp = self.client.post(
+            f"/api/stories/{story.id}/messages",
+            json={"content": "I check the dock ledger.", "reply_length": "short"},
+        )
+        self.assertEqual(resp.status_code, 201, resp.text)
+        system = self.ollama.chat_calls[-1]["messages"][0]["content"]
+        self.assertIn("A lantern-lit harbour mystery where magic is taxed.", system)
+        self.assertNotIn("Premise:", system)
+        self.assertIn("No unregistered spells.", system)
+
+        # Backwards compatibility: if setup_prompt is blank, a legacy premise still renders.
+        legacy = self.store.create_story("Legacy Premise Only", setup_prompt="")
+        self.client.put(
+            f"/api/stories/{legacy.id}/story-bible",
+            json={
+                "premise": "Legacy premise kept alive.",
+                "structure_mode": "freeform",
+            },
+        )
+        self.ollama.replies = ["The room is quiet."]
+        resp2 = self.client.post(
+            f"/api/stories/{legacy.id}/messages",
+            json={"content": "I look around.", "reply_length": "short"},
+        )
+        self.assertEqual(resp2.status_code, 201, resp2.text)
+        legacy_system = self.ollama.chat_calls[-1]["messages"][0]["content"]
+        self.assertIn("Premise: Legacy premise kept alive.", legacy_system)
+
 
 # ---------------------------------------------------------------------------
 # Part E: Mobile-first Story Bible UI & removed Surprise me button
@@ -660,6 +702,14 @@ class StoryBibleUiTests(unittest.TestCase):
         self.assertIn(".app-shell.story-bible-open .composer", css)
         self.assertIn(".app-shell.editing-message .composer", css)
         self.assertIn(".app-shell.story-bible-open .story-details-panel", css)
+
+    def test_premise_and_story_setup_combined_into_one_field(self) -> None:
+        html = self.html()
+        js = self.js()
+        self.assertNotIn('id="story-bible-premise"', html)
+        self.assertNotIn("story-bible-premise", js)
+        self.assertIn("Story setup &amp; premise", html)
+        self.assertIn('id="edit-setup-prompt"', html)
 
 
 if __name__ == "__main__":

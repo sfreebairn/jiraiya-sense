@@ -76,8 +76,8 @@
           </section>
           <label for="story-title-input">Title</label>
           <input id="story-title-input" name="title" type="text" maxlength="200" required>
-          <label for="setup-prompt-input">Story setup</label>
-          <textarea id="setup-prompt-input" name="setup_prompt" rows="4" placeholder="Set the scene and describe the characters..."></textarea>
+          <label for="setup-prompt-input">Story setup &amp; premise</label>
+          <textarea id="setup-prompt-input" name="setup_prompt" rows="4" placeholder="Set the scene, core premise, and characters..."></textarea>
           <label for="story-structure-select">Story structure (optional)</label>
           <select id="story-structure-select" name="structure_mode">
             <option value="">Blank (Freeform manual / Auto on Generate)</option>
@@ -141,9 +141,6 @@
               </div>
               <ol class="story-bible-act-list" id="story-bible-act-list" aria-label="Story acts"></ol>
               <form class="story-bible-form" id="story-bible-form">
-                <label for="story-bible-premise">Premise</label>
-                <textarea id="story-bible-premise" name="premise" rows="2"
-                          placeholder="Short canonical premise for this story..."></textarea>
                 <label for="story-bible-structure">Act structure</label>
                 <select id="story-bible-structure" name="structure_mode">
                   <option value="freeform">Freeform (no acts)</option>
@@ -167,7 +164,7 @@
             <section class="memory-cast-section" id="memory-cast-section" role="tabpanel" aria-labelledby="tab-memory-cast" hidden>
               <form class="story-memory-form" id="story-memory-form">
                 <h3>Memory &amp; Cast</h3>
-                <label for="edit-setup-prompt">Story setup</label>
+                <label for="edit-setup-prompt">Story setup &amp; premise</label>
                 <textarea id="edit-setup-prompt" name="setup_prompt" rows="3"></textarea>
                 <label for="edit-story-memory">Story memory</label>
                 <textarea id="edit-story-memory" name="story_memory" rows="4"

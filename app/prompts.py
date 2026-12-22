@@ -280,7 +280,10 @@ def build_story_messages(
         sections.append(story.setup_prompt.strip())
     if story.story_memory.strip():
         sections.append("Story memory:\n" + story.story_memory.strip())
-    bible_block = render_story_bible_prompt(getattr(story, "story_bible", ""))
+    bible_block = render_story_bible_prompt(
+        getattr(story, "story_bible", ""),
+        include_premise=not bool(story.setup_prompt.strip()),
+    )
     if bible_block:
         sections.append(bible_block)
     if getattr(store, "get_player_profile", None):
@@ -479,7 +482,7 @@ def build_surprise_prompt(
                 f"exact order: {outline})"
             )
         bible_instruction = (
-            ' Also include "story_bible": an object with "premise" (1 concise sentence), '
+            ' Also include "story_bible": an object with '
             + act_clause
             + ', and "world_rules" (2-3 concise objects with "text" and boolean "hard_constraint").'
         )

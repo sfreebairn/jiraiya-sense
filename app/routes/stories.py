@@ -220,7 +220,7 @@ def surprise_story(http_request: Request, request: SurpriseStoryRequest | None =
     parsed_bible = parse_generated_story_bible(
         raw_bible,
         structure_mode=structure_mode,
-        fallback_premise=setup_prompt.strip() if isinstance(raw_bible, dict) else "",
+        fallback_premise="",
     )
     story_bible_json = parsed_bible.to_json()
 
@@ -564,7 +564,7 @@ def generate_story_bible_route(
     generated_bible = parse_generated_story_bible(
         parsed,
         structure_mode=structure_mode,
-        fallback_premise=story.setup_prompt.strip() or story.title,
+        fallback_premise="",
     )
     updated_story = store.update_story(story_id, story_bible=generated_bible.to_json())
     return {

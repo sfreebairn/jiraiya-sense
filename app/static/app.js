@@ -47,7 +47,6 @@
     storyBibleModeBadge: document.getElementById("story-bible-mode-badge"),
     storyBibleActList: document.getElementById("story-bible-act-list"),
     storyBibleForm: document.getElementById("story-bible-form"),
-    storyBiblePremise: document.getElementById("story-bible-premise"),
     storyBibleStructure: document.getElementById("story-bible-structure"),
     storyBibleActInputs: document.getElementById("story-bible-act-inputs"),
     storyBibleRulesList: document.getElementById("story-bible-rules-list"),
@@ -1703,9 +1702,6 @@
         }
       }
     }
-    if (elements.storyBiblePremise) {
-      elements.storyBiblePremise.value = bible.premise;
-    }
     if (elements.storyBibleStructure) {
       elements.storyBibleStructure.value = bible.structure_mode;
     }
@@ -1753,7 +1749,6 @@
       }
     }
     const payload = {
-      premise: elements.storyBiblePremise ? elements.storyBiblePremise.value : "",
       structure_mode: mode,
       world_rules: worldRules,
     };
