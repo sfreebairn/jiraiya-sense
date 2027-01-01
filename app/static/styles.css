@@ -766,7 +766,8 @@ select:focus-visible {
   font-size: 0.85rem;
 }
 
-.player-profile-panel {
+.player-profile-panel,
+.image-lab-panel {
   margin-top: 0.75rem;
   padding: 0.85rem;
   border: 1px solid var(--border);
@@ -774,13 +775,130 @@ select:focus-visible {
   background: var(--panel-raised);
 }
 
-.player-profile-panel[hidden] {
+.player-profile-panel[hidden],
+.image-lab-panel[hidden] {
   display: none;
 }
 
-.player-profile-panel h3 {
+.player-profile-panel h3,
+.image-lab-panel h3 {
   margin: 0 0 0.5rem;
   font-size: 1rem;
+}
+
+.image-lab-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.image-lab-heading,
+.image-lab-seed-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.image-lab-heading .button {
+  min-height: 36px;
+  padding: 0.35rem 0.6rem;
+}
+
+.image-lab-settings {
+  display: grid;
+  grid-template-columns: minmax(5rem, 1fr) minmax(4rem, 1fr);
+  gap: 0.4rem;
+  align-items: center;
+}
+
+.image-lab-settings label {
+  font-size: 0.85rem;
+}
+
+.image-lab-settings input,
+.image-lab-panel > input,
+.image-lab-panel > select,
+.image-lab-panel > textarea,
+.image-lab-seed-row > input {
+  width: 100%;
+  min-width: 0;
+  padding: 0.45rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--bg);
+}
+
+.image-lab-seed-row > label {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  white-space: nowrap;
+}
+
+.image-lab-panel h4 {
+  margin: 0.5rem 0 0.2rem;
+}
+
+.image-lab-reference-list,
+#image-lab-history {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.image-lab-reference-item,
+.image-lab-history-item {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.4rem;
+  border: 1px solid var(--border);
+  border-radius: 0.55rem;
+}
+
+.image-lab-reference-item img,
+.image-lab-history-item img {
+  width: 48px;
+  height: 48px;
+  flex: 0 0 auto;
+  object-fit: cover;
+  border-radius: 0.35rem;
+}
+
+.image-lab-history-item > div {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.image-lab-history-item p {
+  margin: 0.15rem 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.image-lab-status {
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+
+#image-lab-result-image {
+  width: 100%;
+  max-height: 360px;
+  object-fit: contain;
+  border-radius: 0.6rem;
+  cursor: pointer;
+}
+
+#image-lab-result-settings {
+  margin: 0.4rem 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
 }
 
 .player-profile-form {

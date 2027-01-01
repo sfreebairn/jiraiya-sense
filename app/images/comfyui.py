@@ -298,6 +298,76 @@ class ComfyUIClient:
         return workflow
 
     @staticmethod
+    def build_lab_reference_workflow(
+        positive_prompt: str,
+        negative_prompt: str,
+        checkpoint: str,
+        reference_images: list[str],
+        width: int = 768,
+        height: int = 768,
+        steps: int = 20,
+        cfg: float = 7.0,
+        seed: int | None = None,
+        sampler_name: str = "euler",
+        scheduler: str = "normal",
+        reference_weight: float = 0.55,
+    ) -> dict:
+        """Build a single unmasked IP-Adapter graph for an Image Lab reference set."""
+        workflow = ComfyUIClient.build_txt2img_workflow(
+            positive_prompt,
+            negative_prompt,
+            checkpoint,
+            width=width,
+            height=height,
+            steps=steps,
+            cfg=cfg,
+            seed=seed,
+            sampler_name=sampler_name,
+            scheduler=scheduler,
+        )
+        if not reference_images:
+            return workflow
+        workflow["10"] = {
+            "class_type": "IPAdapterUnifiedLoader",
+            "inputs": {
+                "model": ["1", 0],
+                "preset": "PLUS (high strength)",
+            },
+        }
+        for index, name in enumerate(reference_images):
+            workflow[str(11 + index)] = {
+                "class_type": "LoadImage",
+                "inputs": {"image": name},
+            }
+        image_output = [str(11), 0]
+        for index in range(1, len(reference_images)):
+            batch_id = str(20 + index)
+            workflow[batch_id] = {
+                "class_type": "ImageBatch",
+                "inputs": {
+                    "image1": image_output,
+                    "image2": [str(11 + index), 0],
+                },
+            }
+            image_output = [batch_id, 0]
+        workflow["30"] = {
+            "class_type": "IPAdapterAdvanced",
+            "inputs": {
+                "model": ["10", 0],
+                "ipadapter": ["10", 1],
+                "image": image_output,
+                "weight": reference_weight,
+                "weight_type": "linear",
+                "combine_embeds": "concat",
+                "start_at": 0.15,
+                "end_at": 0.85,
+                "embeds_scaling": "V only",
+            },
+        }
+        workflow["5"]["inputs"]["model"] = ["30", 0]
+        return workflow
+
+    @staticmethod
     def build_flux_workflow(
         positive_prompt: str,
         *,
@@ -356,8 +426,8 @@ class ComfyUIClient:
                     "seed": seed,
                     "steps": steps,
                     "cfg": 1.0,
-                    "sampler_name": sampler_name or "euler",
-                    "scheduler": scheduler or "simple",
+                    "sampler_name": sampler_name,
+                    "scheduler": scheduler,
                     "denoise": 1,
                     "model": ["1", 0],
                     "positive": ["5", 0],
@@ -401,7 +471,10 @@ class ComfyUIClient:
         scheduler: str = "normal",
         progress_callback=None,
         reference_images: list[str] | None = None,
+        reference_mode: str | None = None,
+        reference_weight: float = 0.55,
         engine: str = "sdxl",
+        exact_sampling: bool = False,
         flux_unet: str | None = None,
         flux_clip_t5: str = "t5-v1_1-xxl-encoder-Q4_K_M.gguf",
         flux_clip_l: str = "clip_l.safetensors",
@@ -423,16 +496,22 @@ class ComfyUIClient:
             # When switching to Flux mid-session from an SDXL server launch,
             # SDXL's dpmpp_2m_sde/karras defaults hurt Flux quality; fall back
             # to Flux's standard euler/simple pair.
-            flux_sampler = (
-                "euler"
-                if not sampler_name or sampler_name in {"dpmpp_2m_sde", "dpmpp_2m"}
-                else sampler_name
-            )
-            flux_scheduler = (
-                "simple"
-                if not scheduler or scheduler in {"normal", "karras"}
-                else scheduler
-            )
+            if exact_sampling:
+                flux_sampler = sampler_name
+                flux_scheduler = scheduler
+            else:
+                flux_sampler = sampler_name or "euler"
+                flux_scheduler = scheduler or "simple"
+                flux_sampler = (
+                    "euler"
+                    if flux_sampler in {"dpmpp_2m_sde", "dpmpp_2m"}
+                    else flux_sampler
+                )
+                flux_scheduler = (
+                    "simple"
+                    if flux_scheduler in {"normal", "karras"}
+                    else flux_scheduler
+                )
             workflow = self.build_flux_workflow(
                 positive_prompt,
                 unet_name=resolved_unet,
@@ -457,7 +536,22 @@ class ComfyUIClient:
             if not resolved_checkpoint:
                 raise ComfyUIError("No ComfyUI checkpoint is installed")
 
-            if reference_images:
+            if reference_images and reference_mode == "combined":
+                workflow = self.build_lab_reference_workflow(
+                    positive_prompt,
+                    negative_prompt,
+                    resolved_checkpoint,
+                    list(reference_images),
+                    width=width,
+                    height=height,
+                    steps=steps,
+                    cfg=cfg,
+                    seed=seed,
+                    sampler_name=sampler_name,
+                    scheduler=scheduler,
+                    reference_weight=reference_weight,
+                )
+            elif reference_images:
                 workflow = self.build_ipadapter_workflow(
                     positive_prompt,
                     negative_prompt,

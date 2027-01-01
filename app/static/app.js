@@ -18,6 +18,31 @@
     playerPreferencesInput: document.getElementById("player-preferences-input"),
     playerProfileStatus: document.getElementById("player-profile-status"),
     closePlayerProfileButton: document.getElementById("close-player-profile-button"),
+    imageLabButton: document.getElementById("image-lab-button"),
+    imageLabPanel: document.getElementById("image-lab-panel"),
+    imageLabCloseButton: document.getElementById("image-lab-close-button"),
+    imageLabEngineSelect: document.getElementById("image-lab-engine-select"),
+    imageLabPrompt: document.getElementById("image-lab-prompt"),
+    imageLabNegativePrompt: document.getElementById("image-lab-negative-prompt"),
+    imageLabWidth: document.getElementById("image-lab-width"),
+    imageLabHeight: document.getElementById("image-lab-height"),
+    imageLabSteps: document.getElementById("image-lab-steps"),
+    imageLabCfg: document.getElementById("image-lab-cfg"),
+    imageLabSampler: document.getElementById("image-lab-sampler"),
+    imageLabScheduler: document.getElementById("image-lab-scheduler"),
+    imageLabSeed: document.getElementById("image-lab-seed"),
+    imageLabRandomSeed: document.getElementById("image-lab-random-seed"),
+    imageLabReferences: document.getElementById("image-lab-references"),
+    imageLabReferenceInput: document.getElementById("image-lab-reference-input"),
+    imageLabReferenceList: document.getElementById("image-lab-reference-list"),
+    imageLabReferenceWeight: document.getElementById("image-lab-reference-weight"),
+    imageLabGenerateButton: document.getElementById("image-lab-generate-button"),
+    imageLabProgress: document.getElementById("image-lab-progress"),
+    imageLabStatus: document.getElementById("image-lab-status"),
+    imageLabResult: document.getElementById("image-lab-result"),
+    imageLabResultImage: document.getElementById("image-lab-result-image"),
+    imageLabResultSettings: document.getElementById("image-lab-result-settings"),
+    imageLabHistory: document.getElementById("image-lab-history"),
     newStoryButton: document.getElementById("new-story-button"),
     newStoryForm: document.getElementById("new-story-form"),
     titleInput: document.getElementById("story-title-input"),
@@ -98,6 +123,9 @@
     installedModels: [],
     serverArtEngine: "sdxl",
     playerProfile: null,
+    imageLabEngines: [],
+    imageLabReferences: [],
+    generatingImageLab: false,
   };
 
   let lastTranscriptScrollTop = 0;
@@ -139,6 +167,283 @@
     }
     clearError();
     return data;
+  }
+
+  function imageLabEngine() {
+    return state.imageLabEngines.find(
+      (engine) => engine.id === elements.imageLabEngineSelect.value,
+    );
+  }
+
+  function applyImageLabEngineDefaults() {
+    const engine = imageLabEngine();
+    if (!engine) {
+      return;
+    }
+    const defaults = engine.defaults;
+    elements.imageLabWidth.value = defaults.width;
+    elements.imageLabHeight.value = defaults.height;
+    elements.imageLabSteps.value = defaults.steps;
+    elements.imageLabCfg.value = defaults.cfg;
+    elements.imageLabSampler.value = defaults.sampler;
+    elements.imageLabScheduler.value = defaults.scheduler;
+    elements.imageLabNegativePrompt.value = defaults.negative_prompt || "";
+    const cfgLabel = elements.imageLabPanel.querySelector(
+      'label[for="image-lab-cfg"]',
+    );
+    if (cfgLabel) {
+      cfgLabel.textContent = engine.id === "flux" ? "Guidance" : "CFG";
+    }
+    const canReference = Boolean(engine.supports_references);
+    elements.imageLabReferences.hidden = !canReference;
+    elements.imageLabReferenceInput.disabled = !canReference;
+    elements.imageLabReferenceWeight.disabled = !canReference;
+  }
+
+  async function loadImageLabEngines() {
+    const data = await request("/api/image-lab/engines");
+    state.imageLabEngines = Array.isArray(data.engines) ? data.engines : [];
+    elements.imageLabEngineSelect.replaceChildren();
+    for (const engine of state.imageLabEngines) {
+      const option = document.createElement("option");
+      option.value = engine.id;
+      option.textContent = engine.available
+        ? engine.label
+        : `${engine.label} (unavailable)`;
+      option.disabled = !engine.available;
+      elements.imageLabEngineSelect.append(option);
+    }
+    const preferred = state.imageLabEngines.some(
+      (engine) => engine.id === data.default_engine,
+    )
+      ? data.default_engine
+      : state.imageLabEngines[0]?.id;
+    if (preferred) {
+      elements.imageLabEngineSelect.value = preferred;
+      applyImageLabEngineDefaults();
+    }
+  }
+
+  function renderImageLabReferences() {
+    elements.imageLabReferenceList.replaceChildren();
+    for (const reference of state.imageLabReferences) {
+      const row = document.createElement("div");
+      row.className = "image-lab-reference-item";
+      const image = document.createElement("img");
+      image.src = reference.url;
+      image.alt = "Reference image";
+      const name = document.createElement("span");
+      name.textContent = reference.filename;
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "button button-secondary";
+      remove.textContent = "Remove";
+      remove.addEventListener("click", () => {
+        state.imageLabReferences = state.imageLabReferences.filter(
+          (item) => item.filename !== reference.filename,
+        );
+        renderImageLabReferences();
+      });
+      row.append(image, name, remove);
+      elements.imageLabReferenceList.append(row);
+    }
+  }
+
+  async function uploadImageLabReferences(files) {
+    const selectedFiles = Array.from(
+      files || elements.imageLabReferenceInput.files || [],
+    );
+    if (
+      state.imageLabReferences.length + selectedFiles.length >
+      (imageLabEngine()?.max_references || 0)
+    ) {
+      elements.imageLabStatus.textContent = "You can use up to 4 reference images.";
+      elements.imageLabReferenceInput.value = "";
+      return;
+    }
+    elements.imageLabStatus.textContent = "";
+    try {
+      for (const file of selectedFiles) {
+        const uploaded = await request("/api/image-lab/references", {
+          method: "POST",
+          headers: { "Content-Type": file.type || "application/octet-stream" },
+          body: file,
+        });
+        state.imageLabReferences.push(uploaded);
+      }
+      renderImageLabReferences();
+    } catch (error) {
+      elements.imageLabStatus.textContent = error.message || "Reference upload failed.";
+    } finally {
+      elements.imageLabReferenceInput.value = "";
+    }
+  }
+
+  async function loadImageLabHistory() {
+    const data = await request("/api/image-lab/history");
+    elements.imageLabHistory.replaceChildren();
+    for (const run of data.runs || []) {
+      const item = document.createElement("li");
+      item.className = "image-lab-history-item";
+      const image = document.createElement("img");
+      image.src = run.url;
+      image.alt = `${run.engine} run`;
+      const details = document.createElement("div");
+      const prompt = document.createElement("p");
+      prompt.textContent = `${run.engine}: ${run.prompt.slice(0, 100)}`;
+      const seed = document.createElement("p");
+      seed.textContent = `Seed ${run.seed}`;
+      const select = document.createElement("button");
+      select.type = "button";
+      select.className = "button button-secondary";
+      select.textContent = "Load";
+      select.addEventListener("click", () => applyImageLabHistoryRun(run));
+      const reuse = document.createElement("button");
+      reuse.type = "button";
+      reuse.className = "button button-secondary";
+      reuse.textContent = "Reuse seed";
+      reuse.addEventListener("click", () => reuseImageLabSeed(run.seed));
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "button button-danger";
+      remove.textContent = "Delete";
+      remove.addEventListener("click", async () => {
+        try {
+          await request(`/api/image-lab/history/${run.id}`, { method: "DELETE" });
+          await loadImageLabHistory();
+        } catch (error) {
+          elements.imageLabStatus.textContent = error.message || "Could not delete run.";
+        }
+      });
+      details.append(prompt, seed, select, reuse, remove);
+      item.append(image, details);
+      elements.imageLabHistory.append(item);
+    }
+  }
+
+  function reuseImageLabSeed(seed) {
+    elements.imageLabSeed.value = seed;
+    elements.imageLabRandomSeed.checked = false;
+  }
+
+  function applyImageLabHistoryRun(run) {
+    elements.imageLabEngineSelect.value = run.engine;
+    applyImageLabEngineDefaults();
+    elements.imageLabPrompt.value = run.prompt;
+    elements.imageLabNegativePrompt.value = run.negative_prompt;
+    elements.imageLabWidth.value = run.width;
+    elements.imageLabHeight.value = run.height;
+    elements.imageLabSteps.value = run.steps;
+    elements.imageLabCfg.value = run.cfg;
+    elements.imageLabSampler.value = run.sampler;
+    elements.imageLabScheduler.value = run.scheduler;
+    reuseImageLabSeed(run.seed);
+    elements.imageLabReferenceWeight.value = run.reference_weight;
+    state.imageLabReferences = (run.reference_images || []).map((filename) => ({
+      filename,
+      url: `/api/images/${filename}`,
+    }));
+    renderImageLabReferences();
+  }
+
+  function pollImageLabProgress() {
+    let stopped = false;
+    const poll = async () => {
+      try {
+        const response = await fetch("/api/images/progress", { cache: "no-store" });
+        if (!response.ok || stopped) {
+          return;
+        }
+        const progress = await response.json();
+        if (!progress.active || progress.story_id !== 0 || progress.message_id !== 0) {
+          return;
+        }
+        const stepText = progress.total_steps
+          ? ` (${progress.step}/${progress.total_steps})`
+          : "";
+        elements.imageLabProgress.textContent =
+          `${progress.stage}: ${progress.percent}%${stepText}`;
+      } catch (error) {
+        return;
+      }
+    };
+    const timer = window.setInterval(poll, 600);
+    poll();
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+  }
+
+  async function generateImageLabImage() {
+    if (state.generatingImageLab) {
+      return;
+    }
+    state.generatingImageLab = true;
+    elements.imageLabGenerateButton.disabled = true;
+    elements.imageLabStatus.textContent = "";
+    elements.imageLabProgress.textContent = "Starting image job...";
+    const stopProgress = pollImageLabProgress();
+    const body = {
+      engine: elements.imageLabEngineSelect.value,
+      prompt: elements.imageLabPrompt.value,
+      negative_prompt: elements.imageLabNegativePrompt.value,
+      width: Number(elements.imageLabWidth.value),
+      height: Number(elements.imageLabHeight.value),
+      steps: Number(elements.imageLabSteps.value),
+      cfg: Number(elements.imageLabCfg.value),
+      sampler: elements.imageLabSampler.value,
+      scheduler: elements.imageLabScheduler.value,
+      reference_images: imageLabEngine()?.supports_references
+        ? state.imageLabReferences.map((reference) => reference.filename)
+        : [],
+      reference_weight: Number(elements.imageLabReferenceWeight.value),
+    };
+    if (!elements.imageLabRandomSeed.checked && elements.imageLabSeed.value !== "") {
+      body.seed = Number(elements.imageLabSeed.value);
+    }
+    try {
+      const run = await request("/api/image-lab/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      elements.imageLabResult.hidden = false;
+      elements.imageLabResultImage.src = run.url;
+      elements.imageLabResultSettings.textContent =
+        `${run.engine} | ${run.width}x${run.height} | ${run.steps} steps | ` +
+        `CFG/guidance ${run.cfg} | ${run.sampler}/${run.scheduler} | seed ${run.seed}\n` +
+        `Prompt: ${run.prompt}\nNegative prompt: ${run.negative_prompt}\n` +
+        `References: ${run.reference_images.join(", ") || "none"} | ` +
+        `weight ${run.reference_weight}`;
+      elements.imageLabSeed.value = run.seed;
+      elements.imageLabRandomSeed.checked = false;
+      elements.imageLabProgress.textContent = `Complete in ${run.elapsed_seconds.toFixed(1)}s`;
+      await loadImageLabHistory();
+    } catch (error) {
+      elements.imageLabStatus.textContent = error.message || "Image generation failed.";
+      elements.imageLabProgress.textContent = "";
+    } finally {
+      stopProgress();
+      state.generatingImageLab = false;
+      elements.imageLabGenerateButton.disabled = false;
+    }
+  }
+
+  async function openImageLab() {
+    elements.imageLabPanel.hidden = false;
+    elements.imageLabButton.setAttribute("aria-expanded", "true");
+    elements.playerProfilePanel.hidden = true;
+    elements.playerProfileButton.setAttribute("aria-expanded", "false");
+    elements.newStoryForm.hidden = true;
+    setChatHeadingHidden(false);
+    syncSidebarFormLayout();
+    try {
+      await loadImageLabEngines();
+      await loadImageLabHistory();
+    } catch (error) {
+      elements.imageLabStatus.textContent = error.message || "Could not load Image Lab.";
+    }
   }
 
   function selectedReplyLength() {
@@ -2216,7 +2521,8 @@
   function syncSidebarFormLayout() {
     const formOpen = Boolean(
       (elements.newStoryForm && !elements.newStoryForm.hidden) ||
-      (elements.playerProfilePanel && !elements.playerProfilePanel.hidden),
+      (elements.playerProfilePanel && !elements.playerProfilePanel.hidden) ||
+      (elements.imageLabPanel && !elements.imageLabPanel.hidden),
     );
     const bibleOpen = Boolean(
       elements.storyDetailsPanel && !elements.storyDetailsPanel.hidden,
@@ -2236,6 +2542,10 @@
       elements.playerProfileButton.setAttribute("aria-expanded", String(opening));
       if (opening) {
         elements.newStoryForm.hidden = true;
+        if (elements.imageLabPanel) {
+          elements.imageLabPanel.hidden = true;
+          elements.imageLabButton.setAttribute("aria-expanded", "false");
+        }
         setChatHeadingHidden(false);
         elements.playerProfileStatus.textContent = "";
         loadPlayerProfile();
@@ -2248,6 +2558,40 @@
       elements.playerProfilePanel.hidden = true;
       elements.playerProfileButton.setAttribute("aria-expanded", "false");
       syncSidebarFormLayout();
+    });
+  }
+  if (elements.imageLabButton && elements.imageLabPanel) {
+    elements.imageLabButton.addEventListener("click", openImageLab);
+  }
+  if (elements.imageLabCloseButton && elements.imageLabPanel) {
+    elements.imageLabCloseButton.addEventListener("click", () => {
+      elements.imageLabPanel.hidden = true;
+      elements.imageLabButton.setAttribute("aria-expanded", "false");
+      syncSidebarFormLayout();
+    });
+  }
+  if (elements.imageLabEngineSelect) {
+    elements.imageLabEngineSelect.addEventListener(
+      "change",
+      applyImageLabEngineDefaults,
+    );
+  }
+  if (elements.imageLabReferenceInput) {
+    elements.imageLabReferenceInput.addEventListener("change", () =>
+      uploadImageLabReferences(),
+    );
+  }
+  if (elements.imageLabGenerateButton) {
+    elements.imageLabGenerateButton.addEventListener(
+      "click",
+      generateImageLabImage,
+    );
+  }
+  if (elements.imageLabResultImage) {
+    elements.imageLabResultImage.addEventListener("click", () => {
+      if (elements.imageLabResultImage.src) {
+        openLightbox(elements.imageLabResultImage.src, "");
+      }
     });
   }
   if (elements.playerProfileForm) {
@@ -2284,14 +2628,20 @@
   elements.newStoryButton.addEventListener("click", () => {
     elements.newStoryForm.hidden = !elements.newStoryForm.hidden;
     if (!elements.newStoryForm.hidden) {
+      setChatHeadingHidden(false);
       if (elements.playerProfilePanel) {
         elements.playerProfilePanel.hidden = true;
         if (elements.playerProfileButton) {
           elements.playerProfileButton.setAttribute("aria-expanded", "false");
         }
       }
+      if (elements.imageLabPanel) {
+        elements.imageLabPanel.hidden = true;
+        if (elements.imageLabButton) {
+          elements.imageLabButton.setAttribute("aria-expanded", "false");
+        }
+      }
       // Keep the top chrome (banner + Stories) visible while creating a story.
-      setChatHeadingHidden(false);
       formSessionDefaultStyle = elements.styleSelect.value;
       resetInitialCharacters();
       if (elements.modelSelect.value === "" && state.preferredModel) {
