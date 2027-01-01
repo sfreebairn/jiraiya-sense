@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -131,6 +132,25 @@ class StoryStore:
                     story_preferences TEXT NOT NULL DEFAULT '',
                     reference_image_path TEXT,
                     updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS image_lab_runs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    filename TEXT NOT NULL,
+                    engine TEXT NOT NULL,
+                    prompt TEXT NOT NULL,
+                    negative_prompt TEXT NOT NULL,
+                    width INTEGER NOT NULL,
+                    height INTEGER NOT NULL,
+                    steps INTEGER NOT NULL,
+                    cfg REAL NOT NULL,
+                    sampler TEXT NOT NULL,
+                    scheduler TEXT NOT NULL,
+                    seed INTEGER NOT NULL,
+                    reference_images TEXT NOT NULL,
+                    reference_weight REAL NOT NULL,
+                    elapsed_seconds REAL NOT NULL,
+                    created_at TEXT NOT NULL
                 );
                 """
             )
@@ -699,6 +719,94 @@ class StoryStore:
                 (story_id, message_id),
             ).fetchone()
             return self._message(row)
+
+    def create_image_lab_run(
+        self,
+        *,
+        filename: str,
+        engine: str,
+        prompt: str,
+        negative_prompt: str,
+        width: int,
+        height: int,
+        steps: int,
+        cfg: float,
+        sampler: str,
+        scheduler: str,
+        seed: int,
+        reference_images: list[str],
+        reference_weight: float,
+        elapsed_seconds: float,
+    ) -> dict:
+        created_at = _now()
+        with self._connection() as connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO image_lab_runs (
+                    filename, engine, prompt, negative_prompt, width, height,
+                    steps, cfg, sampler, scheduler, seed, reference_images,
+                    reference_weight, elapsed_seconds, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    filename,
+                    engine,
+                    prompt,
+                    negative_prompt,
+                    width,
+                    height,
+                    steps,
+                    cfg,
+                    sampler,
+                    scheduler,
+                    seed,
+                    json.dumps(reference_images),
+                    reference_weight,
+                    elapsed_seconds,
+                    created_at,
+                ),
+            )
+            row = connection.execute(
+                "SELECT * FROM image_lab_runs WHERE id = ?", (cursor.lastrowid,)
+            ).fetchone()
+            return self._image_lab_run(row)
+
+    @staticmethod
+    def _image_lab_run(row: sqlite3.Row) -> dict:
+        return {
+            "id": row["id"],
+            "filename": row["filename"],
+            "url": f"/api/images/{row['filename']}",
+            "engine": row["engine"],
+            "prompt": row["prompt"],
+            "negative_prompt": row["negative_prompt"],
+            "width": row["width"],
+            "height": row["height"],
+            "steps": row["steps"],
+            "cfg": row["cfg"],
+            "sampler": row["sampler"],
+            "scheduler": row["scheduler"],
+            "seed": row["seed"],
+            "reference_images": json.loads(row["reference_images"]),
+            "reference_weight": row["reference_weight"],
+            "elapsed_seconds": row["elapsed_seconds"],
+            "created_at": row["created_at"],
+        }
+
+    def list_image_lab_runs(self, limit: int = 50) -> list[dict]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT * FROM image_lab_runs ORDER BY id DESC LIMIT ?",
+                (min(max(int(limit), 0), 50),),
+            ).fetchall()
+            return [self._image_lab_run(row) for row in rows]
+
+    def delete_image_lab_run(self, run_id: int) -> bool:
+        with self._connection() as connection:
+            cursor = connection.execute(
+                "DELETE FROM image_lab_runs WHERE id = ?", (run_id,)
+            )
+            return cursor.rowcount > 0
 
     def rollback_to_message(self, story_id: int, message_id: int) -> int:
         with self._connection() as connection:
