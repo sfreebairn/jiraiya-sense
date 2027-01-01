@@ -65,10 +65,45 @@ def _supports_keyword(method, name: str) -> bool:
     )
 
 
+HYPER_FLUX_8STEP_LORA = "Hyper-FLUX.1-dev-8steps-lora.safetensors"
+
+
+def _flux_generate_options(settings, comfyui_client=None) -> dict:
+    configured_lora = (getattr(settings, "comfyui_flux_lora", "") or "").strip()
+    lora_strength = _setting(settings, "comfyui_flux_lora_strength", 0.85)
+    auto_hyper = False
+    if not configured_lora and comfyui_client is not None:
+        list_loras = getattr(comfyui_client, "list_loras", None)
+        if callable(list_loras):
+            try:
+                installed_loras = list_loras() or []
+            except Exception:
+                installed_loras = []
+            if HYPER_FLUX_8STEP_LORA in installed_loras:
+                configured_lora = HYPER_FLUX_8STEP_LORA
+                lora_strength = 0.125
+                auto_hyper = True
+    return {
+        "engine": "flux",
+        "flux_unet": (getattr(settings, "comfyui_flux_unet", "") or "").strip() or None,
+        "flux_clip_t5": _setting(
+            settings, "comfyui_flux_clip_t5", "t5-v1_1-xxl-encoder-Q4_K_M.gguf"
+        ),
+        "flux_clip_l": _setting(settings, "comfyui_flux_clip_l", "clip_l.safetensors"),
+        "flux_vae": _setting(settings, "comfyui_flux_vae", "ae.safetensors"),
+        "flux_guidance": _setting(settings, "comfyui_flux_guidance", 3.5),
+        "flux_lora": configured_lora or None,
+        "flux_lora_strength": lora_strength,
+        "_auto_hyper_steps": 8 if auto_hyper else None,
+    }
+
+
 @router.get("/api/images/health")
 def image_health(http_request: Request) -> dict:
     settings = http_request.app.state.settings
     configured_checkpoint = settings.comfyui_checkpoint.strip()
+    engine = _setting(settings, "comfyui_engine", "sdxl").lower()
+    configured_flux_unet = (getattr(settings, "comfyui_flux_unet", "") or "").strip()
     try:
         client = http_request.app.state.comfyui_client
         client.health()
@@ -80,21 +115,43 @@ def image_health(http_request: Request) -> dict:
                 ip_adapter_ok = bool(ip_check())
             except Exception:
                 ip_adapter_ok = False
+        flux_check = getattr(client, "flux_available", None)
+        flux_ok = False
+        if callable(flux_check):
+            try:
+                flux_ok = bool(flux_check())
+            except Exception:
+                flux_ok = False
+        flux_list_fn = getattr(client, "list_flux_unets", None)
+        flux_unets: list[str] = []
+        if callable(flux_list_fn):
+            try:
+                flux_unets = list(flux_list_fn())
+            except Exception:
+                flux_unets = []
         return {
             "available": True,
             "url": settings.comfyui_url,
+            "engine": engine,
             "checkpoints": checkpoints,
             "selected_checkpoint": configured_checkpoint or (checkpoints[0] if checkpoints else ""),
             "ip_adapter_available": ip_adapter_ok,
+            "flux_available": flux_ok,
+            "flux_unets": flux_unets,
+            "selected_flux_unet": configured_flux_unet or (flux_unets[0] if flux_unets else ""),
             "error": None,
         }
     except Exception as exc:
         return {
             "available": False,
             "url": settings.comfyui_url,
+            "engine": engine,
             "checkpoints": [],
             "selected_checkpoint": configured_checkpoint,
             "ip_adapter_available": False,
+            "flux_available": False,
+            "flux_unets": [],
+            "selected_flux_unet": configured_flux_unet,
             "error": str(exc) or "ComfyUI is unavailable",
         }
 
@@ -162,12 +219,19 @@ def generate_message_image(
             for character in characters
             if store.get_character_role(character.id).strip()
         }
+        story_engine = (getattr(story, "image_engine", "") or "").strip().lower()
+        image_engine = (
+            story_engine
+            if story_engine in {"sdxl", "flux"}
+            else _setting(app.state.settings, "comfyui_engine", "sdxl").lower()
+        )
         prompt_messages = build_scene_image_prompt_messages(
             story,
             characters,
             recent_messages,
             target_message,
             player_character_ids=player_character_ids,
+            engine=image_engine,
         )
         try:
             reply = app.state.ollama_client.chat(
@@ -248,6 +312,7 @@ def generate_message_image(
             from_model=from_model,
             recent_messages=recent_context,
             player_character_ids=player_character_ids,
+            engine=image_engine,
         )
 
         if (
@@ -268,7 +333,22 @@ def generate_message_image(
         settings = app.state.settings
         width = request.width if request and request.width is not None else _setting(settings, "comfyui_width", 768)
         height = request.height if request and request.height is not None else _setting(settings, "comfyui_height", 768)
-        steps = request.steps if request and request.steps is not None else _setting(settings, "comfyui_steps", 20)
+        flux_options = (
+            _flux_generate_options(settings, app.state.comfyui_client)
+            if image_engine == "flux"
+            else {}
+        )
+        auto_hyper_steps = flux_options.pop("_auto_hyper_steps", None)
+        default_steps = (
+            auto_hyper_steps
+            if image_engine == "flux" and auto_hyper_steps is not None
+            else (
+                _setting(settings, "comfyui_flux_steps", 18)
+                if image_engine == "flux"
+                else _setting(settings, "comfyui_steps", 20)
+            )
+        )
+        steps = request.steps if request and request.steps is not None else default_steps
         cfg = request.cfg if request and request.cfg is not None else _setting(settings, "comfyui_cfg", 7.0)
         sampler_name = (
             request.sampler_name
@@ -304,6 +384,10 @@ def generate_message_image(
                 generate_options["progress_callback"] = (
                     lambda step, total: progress.set_render_step(progress_token, step, total)
                 )
+            if image_engine == "flux":
+                for key, value in flux_options.items():
+                    if _supports_keyword(generate_image, key):
+                        generate_options[key] = value
 
             image_root = Path(app.state.settings.images_dir).resolve()
             portrait_entries: list[tuple[str, Path]] = []
@@ -315,7 +399,10 @@ def generate_message_image(
                 if candidate.is_relative_to(image_root) and candidate.is_file():
                     portrait_entries.append((character.name, candidate))
 
-            if portrait_entries:
+            if portrait_entries and image_engine == "flux":
+                ip_adapter_result["status"] = "unsupported_engine"
+                ip_adapter_result["skipped"] = [name for name, _ in portrait_entries]
+            elif portrait_entries:
                 portrait_names = [name for name, _ in portrait_entries]
                 ip_adapter_available = getattr(client, "ip_adapter_available", None)
                 upload_image = getattr(client, "upload_image", None)

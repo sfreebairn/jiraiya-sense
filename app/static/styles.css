@@ -1110,11 +1110,17 @@ select:focus-visible {
 
   .story-sidebar {
     width: 19rem;
+    max-height: none;
     flex: 0 0 19rem;
     overflow-y: auto;
     padding: 1rem;
     border-right: 1px solid var(--border);
     border-bottom: 0;
+  }
+
+  .app-shell.sidebar-form-open .story-sidebar {
+    width: min(32rem, 100%);
+    flex: 0 0 min(32rem, 100%);
   }
 
   .story-list {

@@ -670,6 +670,8 @@ class StoryBibleUiTests(unittest.TestCase):
         self.assertIn(".app-shell.sidebar-form-open .story-sidebar", css)
         self.assertIn(".app-shell.sidebar-form-open .chat-panel", css)
         self.assertIn(".app-shell.sidebar-form-open .topbar", css)
+        desktop_block = css[css.index("@media (min-width: 800px)") :]
+        self.assertIn("max-height: none;", desktop_block)
 
     def test_reply_length_selector_in_composer(self) -> None:
         html = self.html()

@@ -21,6 +21,7 @@ from app.routes.common import require_character_in_story, resolve_model
 from app.routes.images import (
     DEFAULT_NEGATIVE_PROMPT,
     IMAGE_FILENAME,
+    _flux_generate_options,
     _setting,
     _supports_keyword,
 )
@@ -205,12 +206,32 @@ def _render_portrait_image(
     unload_model: str,
     *,
     story_id: int | None = None,
+    image_engine: str = "",
 ) -> bytes:
     settings = app.state.settings
     checkpoint = resolve_model(getattr(settings, "comfyui_checkpoint", "")) or None
+    effective_engine = (
+        (image_engine or "").strip().lower()
+        if (image_engine or "").strip().lower() in {"sdxl", "flux"}
+        else _setting(settings, "comfyui_engine", "sdxl").lower()
+    )
+    flux_options = (
+        _flux_generate_options(settings, app.state.comfyui_client)
+        if effective_engine == "flux"
+        else {}
+    )
+    auto_hyper_steps = flux_options.pop("_auto_hyper_steps", None)
     width = _setting(settings, "comfyui_width", 768)
     height = _setting(settings, "comfyui_height", 768)
-    steps = _setting(settings, "comfyui_steps", 20)
+    steps = (
+        auto_hyper_steps
+        if effective_engine == "flux" and auto_hyper_steps is not None
+        else (
+            _setting(settings, "comfyui_flux_steps", 18)
+            if effective_engine == "flux"
+            else _setting(settings, "comfyui_steps", 20)
+        )
+    )
     cfg = _setting(settings, "comfyui_cfg", 7.0)
     sampler_name = _setting(settings, "comfyui_sampler", "euler")
     scheduler = _setting(settings, "comfyui_scheduler", "normal")
@@ -240,6 +261,8 @@ def _render_portrait_image(
             options["progress_callback"] = (
                 lambda step, total: progress.set_render_step(progress_token, step, total)
             )
+        if effective_engine == "flux":
+            options.update(flux_options)
         return generate_image(
             positive_prompt,
             DEFAULT_NEGATIVE_PROMPT,
@@ -306,7 +329,11 @@ def generate_character_portrait(
     )
     unload_model = resolve_model(story.model, app.state.settings.ollama_model)
     png_bytes = _render_portrait_image(
-        app, positive_prompt, unload_model, story_id=story_id
+        app,
+        positive_prompt,
+        unload_model,
+        story_id=story_id,
+        image_engine=getattr(story, "image_engine", ""),
     )
 
     old_path = character.reference_image_path

@@ -30,7 +30,7 @@ class ComfyUIClient:
         timeout: float = 300.0,
         transport: httpx.BaseTransport | None = None,
         poll_interval: float = 0.5,
-        generation_timeout: float = 300.0,
+        generation_timeout: float = 900.0,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
@@ -82,6 +82,51 @@ class ComfyUIClient:
             logger.debug("IP-Adapter availability check failed: %s", exc)
             return False
         return "IPAdapterUnifiedLoader" in data and "IPAdapterAdvanced" in data
+
+    def list_flux_unets(self) -> list[str]:
+        """Return installed GGUF UNet names from ComfyUI-GGUF's UnetLoaderGGUF."""
+        try:
+            data = self._json("GET", "/object_info/UnetLoaderGGUF")
+        except Exception as exc:
+            logger.debug("Flux UNet listing failed: %s", exc)
+            return []
+        loader = data.get("UnetLoaderGGUF")
+        required = loader.get("input", {}).get("required", {}) if isinstance(loader, dict) else {}
+        choices = required.get("unet_name") if isinstance(required, dict) else None
+        if isinstance(choices, list) and choices:
+            unets = choices[0]
+            if isinstance(unets, list):
+                return [name for name in unets if isinstance(name, str)]
+        return []
+
+    def list_loras(self) -> list[str]:
+        """Return installed LoRA filenames from ComfyUI's LoraLoaderModelOnly."""
+        try:
+            data = self._json("GET", "/object_info/LoraLoaderModelOnly")
+        except Exception as exc:
+            logger.debug("LoRA listing failed: %s", exc)
+            return []
+        loader = data.get("LoraLoaderModelOnly")
+        required = loader.get("input", {}).get("required", {}) if isinstance(loader, dict) else {}
+        choices = required.get("lora_name") if isinstance(required, dict) else None
+        if isinstance(choices, list) and choices:
+            loras = choices[0]
+            if isinstance(loras, list):
+                return [name for name in loras if isinstance(name, str)]
+        return []
+
+    def flux_available(self) -> bool:
+        """Return True when ComfyUI-GGUF and FluxGuidance nodes are loaded."""
+        try:
+            data = self._json("GET", "/object_info")
+        except Exception as exc:
+            logger.debug("Flux availability check failed: %s", exc)
+            return False
+        return (
+            "UnetLoaderGGUF" in data
+            and "DualCLIPLoaderGGUF" in data
+            and "FluxGuidance" in data
+        )
 
     def upload_image(self, path: str | Path) -> str:
         """Upload a local image to ComfyUI's input directory and return its name."""
@@ -252,6 +297,96 @@ class ComfyUIClient:
         workflow["5"]["inputs"]["model"] = prev_model
         return workflow
 
+    @staticmethod
+    def build_flux_workflow(
+        positive_prompt: str,
+        *,
+        unet_name: str,
+        clip_t5: str = "t5-v1_1-xxl-encoder-Q4_K_M.gguf",
+        clip_l: str = "clip_l.safetensors",
+        vae_name: str = "ae.safetensors",
+        width: int = 768,
+        height: int = 768,
+        steps: int = 20,
+        guidance: float = 3.5,
+        seed: int | None = None,
+        sampler_name: str = "euler",
+        scheduler: str = "simple",
+        lora_name: str | None = None,
+        lora_strength: float = 0.85,
+    ) -> dict:
+        """Build a Flux.1 GGUF txt2img workflow for ComfyUI-GGUF."""
+        seed = random.randint(0, 2**32 - 1) if seed is None else seed
+        workflow: dict[str, dict] = {
+            "1": {
+                "class_type": "UnetLoaderGGUF",
+                "inputs": {"unet_name": unet_name},
+            },
+            "2": {
+                "class_type": "DualCLIPLoaderGGUF",
+                "inputs": {
+                    "clip_name1": clip_t5,
+                    "clip_name2": clip_l,
+                    "type": "flux",
+                },
+            },
+            "3": {
+                "class_type": "VAELoader",
+                "inputs": {"vae_name": vae_name},
+            },
+            "4": {
+                "class_type": "CLIPTextEncode",
+                "inputs": {"text": positive_prompt, "clip": ["2", 0]},
+            },
+            "5": {
+                "class_type": "FluxGuidance",
+                "inputs": {"conditioning": ["4", 0], "guidance": float(guidance)},
+            },
+            "6": {
+                "class_type": "ConditioningZeroOut",
+                "inputs": {"conditioning": ["4", 0]},
+            },
+            "7": {
+                "class_type": "EmptySD3LatentImage",
+                "inputs": {"width": width, "height": height, "batch_size": 1},
+            },
+            "8": {
+                "class_type": "KSampler",
+                "inputs": {
+                    "seed": seed,
+                    "steps": steps,
+                    "cfg": 1.0,
+                    "sampler_name": sampler_name or "euler",
+                    "scheduler": scheduler or "simple",
+                    "denoise": 1,
+                    "model": ["1", 0],
+                    "positive": ["5", 0],
+                    "negative": ["6", 0],
+                    "latent_image": ["7", 0],
+                },
+            },
+            "9": {
+                "class_type": "VAEDecode",
+                "inputs": {"samples": ["8", 0], "vae": ["3", 0]},
+            },
+            "10": {
+                "class_type": "SaveImage",
+                "inputs": {"images": ["9", 0], "filename_prefix": "jiraiya_sense"},
+            },
+        }
+        cleaned_lora = (lora_name or "").strip()
+        if cleaned_lora:
+            workflow["11"] = {
+                "class_type": "LoraLoaderModelOnly",
+                "inputs": {
+                    "model": ["1", 0],
+                    "lora_name": cleaned_lora,
+                    "strength_model": float(lora_strength),
+                },
+            }
+            workflow["8"]["inputs"]["model"] = ["11", 0]
+        return workflow
+
     def generate_image(
         self,
         positive_prompt: str,
@@ -266,47 +401,97 @@ class ComfyUIClient:
         scheduler: str = "normal",
         progress_callback=None,
         reference_images: list[str] | None = None,
+        engine: str = "sdxl",
+        flux_unet: str | None = None,
+        flux_clip_t5: str = "t5-v1_1-xxl-encoder-Q4_K_M.gguf",
+        flux_clip_l: str = "clip_l.safetensors",
+        flux_vae: str = "ae.safetensors",
+        flux_guidance: float = 3.5,
+        flux_lora: str | None = None,
+        flux_lora_strength: float = 0.85,
     ) -> bytes:
-        resolved_checkpoint = checkpoint.strip() if checkpoint else ""
-        if not resolved_checkpoint:
-            checkpoints = self.list_checkpoints()
-            resolved_checkpoint = checkpoints[0] if checkpoints else ""
-        if not resolved_checkpoint:
-            raise ComfyUIError("No ComfyUI checkpoint is installed")
-
-        if reference_images:
-            workflow = self.build_ipadapter_workflow(
+        normalized_engine = (engine or "sdxl").strip().lower()
+        if normalized_engine == "flux":
+            resolved_unet = (flux_unet or "").strip()
+            if not resolved_unet:
+                unets = self.list_flux_unets()
+                resolved_unet = unets[0] if unets else ""
+            if not resolved_unet:
+                raise ComfyUIError(
+                    "No Flux GGUF UNet model is installed in ComfyUI/models/unet/"
+                )
+            # When switching to Flux mid-session from an SDXL server launch,
+            # SDXL's dpmpp_2m_sde/karras defaults hurt Flux quality; fall back
+            # to Flux's standard euler/simple pair.
+            flux_sampler = (
+                "euler"
+                if not sampler_name or sampler_name in {"dpmpp_2m_sde", "dpmpp_2m"}
+                else sampler_name
+            )
+            flux_scheduler = (
+                "simple"
+                if not scheduler or scheduler in {"normal", "karras"}
+                else scheduler
+            )
+            workflow = self.build_flux_workflow(
                 positive_prompt,
-                negative_prompt,
-                resolved_checkpoint,
-                list(reference_images),
+                unet_name=resolved_unet,
+                clip_t5=flux_clip_t5,
+                clip_l=flux_clip_l,
+                vae_name=flux_vae,
                 width=width,
                 height=height,
                 steps=steps,
-                cfg=cfg,
+                guidance=flux_guidance,
                 seed=seed,
-                sampler_name=sampler_name,
-                scheduler=scheduler,
+                sampler_name=flux_sampler,
+                scheduler=flux_scheduler,
+                lora_name=flux_lora,
+                lora_strength=flux_lora_strength,
             )
         else:
-            workflow = self.build_txt2img_workflow(
-                positive_prompt,
-                negative_prompt,
-                resolved_checkpoint,
-                width=width,
-                height=height,
-                steps=steps,
-                cfg=cfg,
-                seed=seed,
-                sampler_name=sampler_name,
-                scheduler=scheduler,
-            )
+            resolved_checkpoint = checkpoint.strip() if checkpoint else ""
+            if not resolved_checkpoint:
+                checkpoints = self.list_checkpoints()
+                resolved_checkpoint = checkpoints[0] if checkpoints else ""
+            if not resolved_checkpoint:
+                raise ComfyUIError("No ComfyUI checkpoint is installed")
+
+            if reference_images:
+                workflow = self.build_ipadapter_workflow(
+                    positive_prompt,
+                    negative_prompt,
+                    resolved_checkpoint,
+                    list(reference_images),
+                    width=width,
+                    height=height,
+                    steps=steps,
+                    cfg=cfg,
+                    seed=seed,
+                    sampler_name=sampler_name,
+                    scheduler=scheduler,
+                )
+            else:
+                workflow = self.build_txt2img_workflow(
+                    positive_prompt,
+                    negative_prompt,
+                    resolved_checkpoint,
+                    width=width,
+                    height=height,
+                    steps=steps,
+                    cfg=cfg,
+                    seed=seed,
+                    sampler_name=sampler_name,
+                    scheduler=scheduler,
+                )
         listener = None
         prompt_request = {"prompt": workflow}
+        last_progress_at = [0.0]
         if progress_callback is not None and self.transport is None:
             client_id = uuid.uuid4().hex
 
             def on_progress(step: int, total: int, prompt_id: str | None) -> None:
+                last_progress_at[0] = time.monotonic()
                 progress_callback(step, total)
 
             listener = ComfyProgressListener(self.base_url, client_id, on_progress)
@@ -322,6 +507,11 @@ class ComfyUIClient:
 
             deadline = time.monotonic() + self.generation_timeout
             while True:
+                if last_progress_at[0] > 0.0:
+                    deadline = max(
+                        deadline,
+                        last_progress_at[0] + min(self.generation_timeout, 180.0),
+                    )
                 history = self._json("GET", f"/history/{prompt_id}")
                 entry = history.get(prompt_id)
                 if isinstance(entry, dict):
@@ -347,11 +537,21 @@ class ComfyUIClient:
                                     return response.content
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
+                    self._cancel_prompt(prompt_id)
                     raise ComfyUIError("ComfyUI image generation timed out")
                 time.sleep(min(self.poll_interval, remaining))
         finally:
             if listener is not None:
                 listener.stop()
+
+    def _cancel_prompt(self, prompt_id: str) -> None:
+        """Best-effort removal/interrupt of a timed-out ComfyUI job so the queue stays clear."""
+        try:
+            with httpx.Client(timeout=5.0, transport=self.transport) as client:
+                client.post(f"{self.base_url}/queue", json={"delete": [prompt_id]})
+                client.post(f"{self.base_url}/interrupt")
+        except Exception as exc:
+            logger.debug("ComfyUI timeout cancel skipped: %s", exc)
 
     def free_memory(self) -> bool:
         """Ask ComfyUI to unload its models and free VRAM (POST /free).

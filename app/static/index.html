@@ -92,10 +92,16 @@
             <option value="oil-painting">Oil painting</option>
             <option value="watercolor">Watercolor</option>
           </select>
+          <label for="art-engine-select">Art engine</label>
+          <select id="art-engine-select" name="image_engine">
+            <option value="">Server default (SDXL)</option>
+            <option value="sdxl">SDXL</option>
+            <option value="flux">Flux.1</option>
+          </select>
           <div class="model-selector-group" id="model-selector-group">
-            <label for="model-select">Model</label>
+            <label for="model-select">Narrative model</label>
             <select id="model-select" name="model">
-              <option value="">Default model</option>
+              <option value="">Server default (narrative model)</option>
             </select>
           </div>
           <section class="initial-characters" id="initial-characters-section" aria-label="Starting characters (optional)">
@@ -176,6 +182,16 @@
                   <option value="digital-art">Digital art</option>
                   <option value="oil-painting">Oil painting</option>
                   <option value="watercolor">Watercolor</option>
+                </select>
+                <label for="edit-art-engine">Art engine</label>
+                <select id="edit-art-engine" name="image_engine">
+                  <option value="">Server default (SDXL)</option>
+                  <option value="sdxl">SDXL</option>
+                  <option value="flux">Flux.1</option>
+                </select>
+                <label for="edit-model-select">Narrative model</label>
+                <select id="edit-model-select" name="model">
+                  <option value="">Server default (narrative model)</option>
                 </select>
                 <div class="form-actions">
                   <button class="button button-primary" type="submit">Save memory</button>

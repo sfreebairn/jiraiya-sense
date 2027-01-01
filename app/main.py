@@ -90,7 +90,10 @@ def create_app(
     app.state.comfyui_client = (
         comfyui_client
         if comfyui_client is not None
-        else ComfyUIClient(app.state.settings.comfyui_url)
+        else ComfyUIClient(
+            app.state.settings.comfyui_url,
+            generation_timeout=app.state.settings.comfyui_timeout,
+        )
     )
     app.state.vram_manager = vram_manager if vram_manager is not None else VRAMManager()
     app.state.image_progress = ImageProgress()

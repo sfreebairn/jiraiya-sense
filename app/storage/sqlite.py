@@ -33,6 +33,7 @@ class Story:
     created_at: str
     updated_at: str
     story_bible: str = ""
+    image_engine: str = ""
 
 
 @dataclass(frozen=True)
@@ -94,6 +95,7 @@ class StoryStore:
                     style TEXT NOT NULL DEFAULT 'photorealistic',
                     model TEXT NOT NULL DEFAULT '',
                     story_bible TEXT NOT NULL DEFAULT '',
+                    image_engine TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -146,6 +148,10 @@ class StoryStore:
         if "story_bible" not in columns:
             connection.execute(
                 "ALTER TABLE stories ADD COLUMN story_bible TEXT NOT NULL DEFAULT ''"
+            )
+        if "image_engine" not in columns:
+            connection.execute(
+                "ALTER TABLE stories ADD COLUMN image_engine TEXT NOT NULL DEFAULT ''"
             )
 
     @staticmethod
@@ -205,6 +211,7 @@ class StoryStore:
             created_at=row["created_at"],
             updated_at=row["updated_at"],
             story_bible=row["story_bible"] if "story_bible" in row.keys() else "",
+            image_engine=row["image_engine"] if "image_engine" in row.keys() else "",
         )
 
     @staticmethod
@@ -249,6 +256,7 @@ class StoryStore:
         style: str = "photorealistic",
         model: str = "",
         story_bible: str = "",
+        image_engine: str = "",
     ) -> Story:
         if not title.strip():
             raise ValueError("title must not be blank")
@@ -258,10 +266,10 @@ class StoryStore:
             cursor = connection.execute(
                 """
                 INSERT INTO stories (
-                    title, setup_prompt, story_memory, style, model, story_bible, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    title, setup_prompt, story_memory, style, model, story_bible, image_engine, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (title, setup_prompt, story_memory, style, model, story_bible, now, now),
+                (title, setup_prompt, story_memory, style, model, story_bible, image_engine, now, now),
             )
             row = connection.execute(
                 "SELECT * FROM stories WHERE id = ?", (cursor.lastrowid,)
@@ -294,6 +302,7 @@ class StoryStore:
         style: str | None = None,
         model: str | None = None,
         story_bible: str | None = None,
+        image_engine: str | None = None,
     ) -> Story:
         if title is not None and not title.strip():
             raise ValueError("title must not be blank")
@@ -305,6 +314,7 @@ class StoryStore:
             "style": style,
             "model": model,
             "story_bible": story_bible,
+            "image_engine": image_engine,
         }
         fields = [(name, value) for name, value in updates.items() if value is not None]
         assignments = [f"{name} = ?" for name, _ in fields]
